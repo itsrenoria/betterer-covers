@@ -7,7 +7,6 @@
     "dev": "concurrently -k -n api,web \"node server.mjs\" \"vite --host\"",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "with-local-tmp": "./scripts/with-local-tmp.sh",
     "preview": "npm run build && NODE_ENV=production node server.mjs",
     "start": "NODE_ENV=production node server.mjs"
   },

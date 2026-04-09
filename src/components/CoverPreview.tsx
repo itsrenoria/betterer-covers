@@ -274,6 +274,8 @@ export const CoverPreview = forwardRef<HTMLDivElement, CoverPreviewProps>(
                         <img
                           alt={poster.title}
                           crossOrigin="anonymous"
+                          decoding="sync"
+                          fetchPriority="high"
                           loading="eager"
                           src={poster.src}
                         />
@@ -303,6 +305,8 @@ export const CoverPreview = forwardRef<HTMLDivElement, CoverPreviewProps>(
                     <img
                       alt={poster.title}
                       crossOrigin="anonymous"
+                      decoding="sync"
+                      fetchPriority="high"
                       loading="eager"
                       src={poster.src}
                     />

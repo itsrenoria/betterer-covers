@@ -1,6 +1,8 @@
 import { startTransition, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { toPng } from 'html-to-image'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 
 import './App.css'
 
@@ -183,6 +185,7 @@ type TitleSizeId = (typeof TITLE_SIZE_OPTIONS)[number]['id']
 type BackgroundMode = 'default' | 'custom' | 'transparent' | 'tint'
 type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 type WizardStep = 1 | 2 | 3 | 4
+type PreviewVariant = 'compact' | 'editor' | 'export'
 
 type CoverEditorState = {
   aspectRatio: AspectRatioId
@@ -321,27 +324,45 @@ function waitForTimeout(durationMs: number) {
   })
 }
 
+function blobToDataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+
+    reader.addEventListener('load', () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result)
+        return
+      }
+
+      reject(new Error('Could not convert image data into a data URL.'))
+    })
+
+    reader.addEventListener('error', () => {
+      reject(reader.error ?? new Error('Could not read image data.'))
+    })
+
+    reader.readAsDataURL(blob)
+  })
+}
+
 function waitForImageElement(image: HTMLImageElement) {
-  if (image.complete) {
-    if (image.naturalWidth > 0 && typeof image.decode === 'function') {
-      return Promise.race([
-        image.decode().catch(() => undefined),
-        waitForTimeout(1200),
+  return (async () => {
+    if (!image.complete) {
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          const handleDone = () => resolve()
+
+          image.addEventListener('load', handleDone, { once: true })
+          image.addEventListener('error', handleDone, { once: true })
+        }),
+        waitForTimeout(10000),
       ])
     }
 
-    return Promise.resolve()
-  }
-
-  return Promise.race([
-    new Promise<void>((resolve) => {
-      const handleDone = () => resolve()
-
-      image.addEventListener('load', handleDone, { once: true })
-      image.addEventListener('error', handleDone, { once: true })
-    }),
-    waitForTimeout(4000),
-  ])
+    if (image.naturalWidth > 0 && typeof image.decode === 'function') {
+      await Promise.race([image.decode().catch(() => undefined), waitForTimeout(8000)])
+    }
+  })()
 }
 
 async function waitForPreviewAssets(node: HTMLElement, fontToLoad?: string) {
@@ -363,6 +384,68 @@ async function waitForPreviewAssets(node: HTMLElement, fontToLoad?: string) {
   await Promise.all(images.map((image) => waitForImageElement(image)))
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+}
+
+async function renderDetachedExportPreview(
+  preview: CoverPreviewModel,
+  backgroundMode: BackgroundMode,
+) {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  let previewNode: HTMLDivElement | null = null
+  const activePalette = buildPalette(preview.activeTitle, preview.brand)
+
+  host.style.position = 'fixed'
+  host.style.left = '-10000px'
+  host.style.top = '0'
+  host.style.width = `${preview.preset.exportWidth}px`
+  host.style.height = `${preview.preset.exportHeight}px`
+  host.style.pointerEvents = 'none'
+  host.style.zIndex = '-1'
+
+  document.body.append(host)
+
+  flushSync(() => {
+    root.render(
+      <CoverPreview
+        backgroundMode={backgroundMode}
+        backgroundOverride={preview.backgroundOverride}
+        brand={preview.brand}
+        palette={activePalette}
+        posterLayout={preview.posterLayout}
+        posters={preview.posters}
+        preset={preview.preset}
+        ref={(node) => {
+          previewNode = node
+        }}
+        tintBackground={preview.tintBackground}
+        tintLine={preview.tintLine}
+        tintWash={preview.tintWash}
+        title={preview.activeTitle}
+        titleFontFamily={preview.titleFontFamily}
+        titleScale={preview.titleScale}
+        useBrandMark={preview.useBrandMark}
+      />,
+    )
+  })
+
+  if (!previewNode) {
+    root.unmount()
+    host.remove()
+    throw new Error('Could not prepare the export preview.')
+  }
+
+  await waitForPreviewAssets(previewNode, preview.selectedTitleFont.fontLoad)
+
+  return {
+    node: previewNode,
+    dispose() {
+      flushSync(() => {
+        root.unmount()
+      })
+      host.remove()
+    },
+  }
 }
 
 function createDefaultEditorState(listName: string): CoverEditorState {
@@ -401,7 +484,10 @@ function sanitizeDownloadName(value: string) {
     .replace(/^-+|-+$/g, '') || 'cover'
 }
 
-function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
+function buildPreviewModel(
+  cover: SelectedCoverState,
+  posterAssetCache?: Map<string, string>,
+): CoverPreviewModel {
   const selectedPreset = getDesignPreset(
     cover.editor.aspectRatio,
     cover.editor.designFamilyId,
@@ -453,7 +539,13 @@ function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
     cover.items,
     `${cover.key}:${cover.fileName}`,
     cover.editor.shuffleSeed,
-  )
+  ).map((poster) => ({
+    ...poster,
+    src:
+      poster.src && posterAssetCache?.has(poster.src)
+        ? posterAssetCache.get(poster.src) ?? poster.src
+        : poster.src,
+  }))
 
   return {
     activeTitle,
@@ -666,8 +758,13 @@ function OverlayScrollArea({
 }
 
 function App() {
-  const previewNodesRef = useRef<Record<string, HTMLDivElement | null>>({})
+  const previewNodesRef = useRef<
+    Record<string, Partial<Record<PreviewVariant, HTMLDivElement | null>>>
+  >({})
   const coverLoadControllersRef = useRef<Map<string, AbortController>>(new Map())
+  const posterAssetCacheRef = useRef<Map<string, string>>(new Map())
+  const posterAssetRequestsRef = useRef<Map<string, Promise<boolean>>>(new Map())
+  const previewAssetSignaturesRef = useRef<Record<string, string>>({})
 
   const [currentStep, setCurrentStep] = useState<WizardStep>(1)
   const [editingCoverKey, setEditingCoverKey] = useState<string | null>(null)
@@ -721,6 +818,10 @@ function App() {
   const [coversByKey, setCoversByKey] = useState<
     Record<string, SelectedCoverState>
   >({})
+  const [coverPreviewReadyByKey, setCoverPreviewReadyByKey] = useState<
+    Record<string, boolean>
+  >({})
+  const [posterAssetVersion, setPosterAssetVersion] = useState(0)
   const [editingEditorDraft, setEditingEditorDraft] =
     useState<CoverEditorState | null>(null)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
@@ -774,7 +875,7 @@ function App() {
   const isPublicMetaDbSourceOpen = expandedSources.publicmetadb || isSearchingMyLists
   const isStremioSourceOpen = expandedSources.stremio || isSearchingMyLists
   const readyCoverCount = selectedCovers.filter(
-    (cover) => cover.itemsStatus === 'ready',
+    (cover) => cover.itemsStatus === 'ready' && coverPreviewReadyByKey[cover.key],
   ).length
   const isPublicTraktConnected = publicTraktStatus === 'connected'
   const isTraktConnected = traktStatus === 'connected' && traktAccount.connected
@@ -1058,6 +1159,153 @@ function App() {
     }
   }, [])
 
+  function getPreviewNode(key: string, variant: PreviewVariant) {
+    return previewNodesRef.current[key]?.[variant] ?? null
+  }
+
+  async function ensurePosterAssets(sources: string[]) {
+    const uniqueSources = [...new Set(sources.filter(Boolean))]
+
+    if (uniqueSources.length === 0) {
+      return false
+    }
+
+    const results = await Promise.all(
+      uniqueSources.map((src) => {
+        if (posterAssetCacheRef.current.has(src)) {
+          return Promise.resolve(false)
+        }
+
+        const existingRequest = posterAssetRequestsRef.current.get(src)
+
+        if (existingRequest) {
+          return existingRequest.then(() => false)
+        }
+
+        const request = fetch(src, { cache: 'force-cache' })
+          .then(async (response) => {
+            if (!response.ok) {
+              throw new Error(`Asset request failed: ${response.status}`)
+            }
+
+            const dataUrl = await blobToDataUrl(await response.blob())
+            posterAssetCacheRef.current.set(src, dataUrl)
+            return true
+          })
+          .catch(() => false)
+          .finally(() => {
+            posterAssetRequestsRef.current.delete(src)
+          })
+
+        posterAssetRequestsRef.current.set(src, request)
+        return request
+      }),
+    )
+
+    const loadedAnyNewAssets = results.some(Boolean)
+
+    if (loadedAnyNewAssets) {
+      setPosterAssetVersion((current) => current + 1)
+    }
+
+    return loadedAnyNewAssets
+  }
+
+  useEffect(() => {
+    if (currentStep < 3) {
+      return
+    }
+
+    const targetVariant: PreviewVariant =
+      currentStep === 4 ? 'export' : 'compact'
+
+    const activeKeys = new Set(selectedListKeys)
+
+    setCoverPreviewReadyByKey((current) => {
+      const next = { ...current }
+      let changed = false
+
+      for (const key of Object.keys(next)) {
+        if (!activeKeys.has(key)) {
+          delete next[key]
+          delete previewAssetSignaturesRef.current[key]
+          changed = true
+        }
+      }
+
+      return changed ? next : current
+    })
+
+    for (const cover of selectedCovers) {
+      if (cover.itemsStatus !== 'ready') {
+        previewAssetSignaturesRef.current[cover.key] = `${cover.itemsStatus}`
+
+        setCoverPreviewReadyByKey((current) =>
+          current[cover.key] === false
+            ? current
+            : {
+                ...current,
+                [cover.key]: false,
+              },
+        )
+        continue
+      }
+
+      const posterDeck = buildPosterDeck(
+        cover.items,
+        `${cover.key}:${cover.fileName}`,
+        cover.editor.shuffleSeed,
+      )
+      const posterSources = posterDeck
+        .map((poster) => poster.src)
+        .filter((src): src is string => Boolean(src))
+      const hasAllPosterAssets = posterSources.every((src) =>
+        posterAssetCacheRef.current.has(src),
+      )
+      const signature = `${targetVariant}:${cover.editor.aspectRatio}:${cover.editor.posterLayoutId}:${cover.editor.shuffleSeed}:${cover.editor.titleFontId}:${cover.items
+        .map((item) => item.id)
+        .join('|')}:${posterSources.join('|')}:${hasAllPosterAssets ? 'cached' : 'pending'}`
+
+      if (previewAssetSignaturesRef.current[cover.key] === signature) {
+        continue
+      }
+
+      previewAssetSignaturesRef.current[cover.key] = signature
+
+      setCoverPreviewReadyByKey((current) => ({
+        ...current,
+        [cover.key]: false,
+      }))
+
+      if (!hasAllPosterAssets) {
+        void ensurePosterAssets(posterSources)
+        continue
+      }
+
+      const previewNode = getPreviewNode(cover.key, targetVariant)
+
+      if (!previewNode) {
+        continue
+      }
+
+      const preview = buildPreviewModel(cover, posterAssetCacheRef.current)
+
+      void waitForPreviewAssets(
+        previewNode,
+        preview.selectedTitleFont.fontLoad,
+      ).then(() => {
+        if (previewAssetSignaturesRef.current[cover.key] !== signature) {
+          return
+        }
+
+        setCoverPreviewReadyByKey((current) => ({
+          ...current,
+          [cover.key]: true,
+        }))
+      })
+    }
+  }, [currentStep, posterAssetVersion, selectedCovers, selectedListKeys])
+
   function updateCover(
     key: string,
     updater: (cover: SelectedCoverState) => SelectedCoverState,
@@ -1229,24 +1477,28 @@ function App() {
   }
 
   async function handleDownloadCover(cover: SelectedCoverState) {
-    const previewNode = previewNodesRef.current[cover.key]
-
-    if (!previewNode) {
-      return
-    }
-
-    const preview = buildPreviewModel(cover)
+    let disposeDetachedPreview: null | (() => void) = null
+    const posterSources = buildPosterDeck(
+      cover.items,
+      `${cover.key}:${cover.fileName}`,
+      cover.editor.shuffleSeed,
+    )
+      .map((poster) => poster.src)
+      .filter((src): src is string => Boolean(src))
 
     setDownloadingKey(cover.key)
     setErrorMessage(null)
 
     try {
-      await waitForPreviewAssets(
-        previewNode,
-        preview.selectedTitleFont.fontLoad,
+      await ensurePosterAssets(posterSources)
+      const preview = buildPreviewModel(cover, posterAssetCacheRef.current)
+      const detachedPreview = await renderDetachedExportPreview(
+        preview,
+        cover.editor.backgroundMode,
       )
+      disposeDetachedPreview = detachedPreview.dispose
 
-      const dataUrl = await toPng(previewNode, {
+      const dataUrl = await toPng(detachedPreview.node, {
         canvasHeight: preview.preset.exportHeight,
         canvasWidth: preview.preset.exportWidth,
         imagePlaceholder: TRANSPARENT_PIXEL,
@@ -1266,6 +1518,7 @@ function App() {
           : 'Export failed while rendering the cover.',
       )
     } finally {
+      disposeDetachedPreview?.()
       setDownloadingKey(null)
     }
   }
@@ -1296,9 +1549,9 @@ function App() {
 
   function renderCoverFrame(
     cover: SelectedCoverState,
-    variant: 'compact' | 'editor' | 'export',
+    variant: PreviewVariant,
   ) {
-    const preview = buildPreviewModel(cover)
+    const preview = buildPreviewModel(cover, posterAssetCacheRef.current)
     const activePalette = buildPalette(preview.activeTitle, preview.brand)
     const frameStyle = {
       '--frame-aspect': preview.preset.frameAspect,
@@ -1323,7 +1576,10 @@ function App() {
             posters={preview.posters}
             preset={preview.preset}
             ref={(node) => {
-              previewNodesRef.current[cover.key] = node
+              previewNodesRef.current[cover.key] = {
+                ...(previewNodesRef.current[cover.key] ?? {}),
+                [variant]: node,
+              }
             }}
             tintBackground={preview.tintBackground}
             tintLine={preview.tintLine}
@@ -1395,7 +1651,7 @@ function App() {
   }
 
   function renderCoverCard(cover: SelectedCoverState) {
-    const preview = buildPreviewModel(cover)
+    const preview = buildPreviewModel(cover, posterAssetCacheRef.current)
 
     return (
       <article className="cover-card" key={cover.key}>
@@ -2330,7 +2586,10 @@ function App() {
                 </button>
                 <button
                   className="action-button action-button--primary"
-                  disabled={selectedCovers.length === 0}
+                  disabled={
+                    selectedCovers.length === 0 ||
+                    readyCoverCount !== selectedCovers.length
+                  }
                   onClick={() => setCurrentStep(4)}
                   type="button"
                 >
@@ -2393,7 +2652,11 @@ function App() {
                 <div className="panel-actions">
                   <button
                     className="action-button action-button--primary"
-                    disabled={cover.itemsStatus !== 'ready' || downloadingKey === cover.key}
+                    disabled={
+                      cover.itemsStatus !== 'ready' ||
+                      !coverPreviewReadyByKey[cover.key] ||
+                      downloadingKey === cover.key
+                    }
                     onClick={() => void handleDownloadCover(cover)}
                     type="button"
                   >
