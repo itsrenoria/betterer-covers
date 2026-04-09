@@ -1,5 +1,5 @@
-import { toPosterProxyUrl } from './trakt'
-import type { PosterCard, TraktListItem, TraktMedia } from '../types'
+import { toPosterProxyUrl } from './api'
+import type { CoverMediaItem, PosterCard } from '../types'
 
 const POSTER_COUNT = 14
 
@@ -43,12 +43,8 @@ function shuffleWithSeed<T>(items: T[], seed: string) {
   return cloned
 }
 
-function getMedia(item: TraktListItem): TraktMedia | undefined {
-  return item.show ?? item.movie
-}
-
-function getPosterUrl(item: TraktListItem) {
-  const images = getMedia(item)?.images
+function getPosterUrl(item: CoverMediaItem) {
+  const images = item.images
   const preferred =
     images?.poster?.[0] ??
     images?.thumb?.[0] ??
@@ -74,7 +70,7 @@ function padPosterDeck(posters: PosterCard[]) {
 }
 
 export function buildPosterDeck(
-  items: TraktListItem[],
+  items: CoverMediaItem[],
   listSlug: string,
   shuffleSeed: number,
 ) {
@@ -82,7 +78,7 @@ export function buildPosterDeck(
 
   for (const item of items) {
     const src = getPosterUrl(item)
-    const title = getMedia(item)?.title ?? 'Untitled'
+    const title = item.title || 'Untitled'
 
     if (!src || uniquePosterMap.has(src)) {
       continue

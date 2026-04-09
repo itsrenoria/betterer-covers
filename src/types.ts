@@ -1,15 +1,8 @@
-export type TraktList = {
-  name: string
-  description: string | null
-  item_count: number
-  updated_at: string
-  ids: {
-    slug: string
-    trakt: number
-  }
-}
+export type SourceKind = 'trakt-public' | 'trakt' | 'publicmetadb' | 'stremio'
 
-export type TraktMediaImages = Partial<{
+export type ConnectionStatus = 'idle' | 'verifying' | 'connected' | 'error'
+
+export type CoverMediaImages = Partial<{
   poster: string[]
   fanart: string[]
   thumb: string[]
@@ -18,20 +11,12 @@ export type TraktMediaImages = Partial<{
   logo: string[]
 }>
 
-export type TraktMedia = {
+export type CoverMediaItem = {
+  id: string
+  type: 'movie' | 'show'
   title: string
   year: number | null
-  network?: string | null
-  images?: TraktMediaImages
-}
-
-export type TraktListItem = {
-  id: number
-  rank: number
-  type: 'movie' | 'show'
-  listed_at: string
-  movie?: TraktMedia
-  show?: TraktMedia
+  images?: CoverMediaImages
 }
 
 export type PosterCard = {
@@ -39,6 +24,35 @@ export type PosterCard = {
   title: string
 }
 
+export type SourceListSummary = {
+  id: string
+  sourceKind: SourceKind
+  sourceLabel: string
+  collectionKind: 'discover' | 'my' | 'liked' | 'watchlist' | 'catalog'
+  name: string
+  description: string | null
+  itemCount: number
+  ownerName: string | null
+  updatedAt: string | null
+  note: string | null
+}
+
 export type TraktContext = {
   defaultUser: string
+  oauthConfigured: boolean
+}
+
+export type TraktAccount = {
+  connected: boolean
+  user: null | {
+    username: string
+    name: string | null
+  }
+}
+
+export type StremioManifestSummary = {
+  id: string | null
+  name: string
+  description: string | null
+  lists: SourceListSummary[]
 }
