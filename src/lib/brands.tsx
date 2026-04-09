@@ -1,20 +1,18 @@
-import { siMax } from 'simple-icons'
-import type { SimpleIcon } from 'simple-icons'
-
 export type BrandDefinition = {
   id: string
   label: string
   accent: string
   logoWidth: string
   aspectRatio: number
+  logoOffsetX?: string
 } & (
   | {
       kind: 'mask'
       asset: string
     }
   | {
-      kind: 'simple'
-      icon: SimpleIcon
+      kind: 'image'
+      asset: string
     }
 )
 
@@ -25,7 +23,7 @@ export type CoverPalette = {
   line: string
 }
 
-const BRAND_LIBRARY: BrandDefinition[] = [
+export const BRAND_LIBRARY: BrandDefinition[] = [
   {
     id: 'netflix',
     label: 'Netflix',
@@ -90,14 +88,198 @@ const BRAND_LIBRARY: BrandDefinition[] = [
     aspectRatio: 216 / 71.15,
   },
   {
+    id: 'crunchyroll',
+    label: 'Crunchyroll',
+    kind: 'mask',
+    asset: '/logos/crunchyroll.svg',
+    accent: '#ff5e00',
+    logoWidth: '56%',
+    aspectRatio: 303 / 52,
+  },
+  {
+    id: 'crunchyroll-stacked',
+    label: 'Crunchyroll Stacked',
+    kind: 'mask',
+    asset: '/logos/crunchyroll-stacked.svg',
+    accent: '#ff5e00',
+    logoWidth: '40%',
+    aspectRatio: 600 / 336,
+    logoOffsetX: '3%',
+  },
+  {
+    id: 'discovery-plus',
+    label: 'Discovery+',
+    kind: 'mask',
+    asset: '/logos/discovery-plus.svg',
+    accent: '#2793ff',
+    logoWidth: '54%',
+    aspectRatio: 994.904 / 200,
+  },
+  {
     id: 'max',
     label: 'Max',
-    kind: 'simple',
-    icon: siMax,
-    accent: '#5b52ff',
-    logoWidth: '22%',
-    aspectRatio: 1,
+    kind: 'mask',
+    asset: '/logos/hbo-max.svg',
+    accent: '#8b48ff',
+    logoWidth: '54%',
+    aspectRatio: 1000 / 173.26677,
   },
+  {
+    id: 'imdb',
+    label: 'IMDb',
+    kind: 'mask',
+    asset: '/logos/imdb-mark.svg',
+    accent: '#f5c518',
+    logoWidth: '44%',
+    aspectRatio: 575 / 289.83,
+    logoOffsetX: '-3%',
+  },
+  {
+    id: 'letterboxd',
+    label: 'Letterboxd',
+    kind: 'mask',
+    asset: '/logos/letterboxd.svg',
+    accent: '#ff8000',
+    logoWidth: '48%',
+    aspectRatio: 500 / 270,
+    logoOffsetX: '-6%',
+  },
+  {
+    id: 'new-york-times',
+    label: 'New York Times',
+    kind: 'mask',
+    asset: '/logos/new-york-times.svg',
+    accent: '#dadada',
+    logoWidth: '62%',
+    aspectRatio: 379 / 64,
+  },
+  {
+    id: 'mcu',
+    label: 'Marvel Studios',
+    kind: 'mask',
+    asset: '/logos/mcu.svg',
+    accent: '#ed1d24',
+    logoWidth: '50%',
+    aspectRatio: 1008.3008 / 224.0996,
+  },
+  {
+    id: 'hollywood-reporter',
+    label: 'The Hollywood Reporter',
+    kind: 'mask',
+    asset: '/logos/hollywood-reporter.svg',
+    accent: '#dadada',
+    logoWidth: '58%',
+    aspectRatio: 421.291 / 98.115,
+  },
+  {
+    id: 'rotten-tomatoes',
+    label: 'Rotten Tomatoes',
+    kind: 'mask',
+    asset: '/logos/rotten-tomatoes.svg',
+    accent: '#fa320a',
+    logoWidth: '48%',
+    aspectRatio: 158.75 / 45.245838,
+    logoOffsetX: '-4%',
+  },
+  {
+    id: 'now-tv',
+    label: 'NOW',
+    kind: 'mask',
+    asset: '/logos/now-tv.svg',
+    accent: '#00a4e0',
+    logoWidth: '42%',
+    aspectRatio: 114 / 36,
+  },
+  {
+    id: 'tmdb',
+    label: 'TMDB',
+    kind: 'mask',
+    asset: '/logos/tmdb.svg',
+    accent: '#01b4e4',
+    logoWidth: '58%',
+    aspectRatio: 423.04 / 35.4,
+  },
+  {
+    id: 'trakt',
+    label: 'Trakt',
+    kind: 'mask',
+    asset: '/logos/trakt-mark.svg',
+    accent: '#ed1c24',
+    logoWidth: '44%',
+    aspectRatio: 170 / 48,
+    logoOffsetX: '-7%',
+  },
+  {
+    id: 'tvdb',
+    label: 'TheTVDB',
+    kind: 'mask',
+    asset: '/logos/tvdb.svg',
+    accent: '#6cd591',
+    logoWidth: '36%',
+    aspectRatio: 100 / 54,
+  },
+  {
+    id: 'tvmaze',
+    label: 'TVmaze',
+    kind: 'mask',
+    asset: '/logos/tvmaze.png',
+    accent: '#3eb8dd',
+    logoWidth: '46%',
+    aspectRatio: 253 / 80,
+  },
+  {
+    id: 'shudder',
+    label: 'Shudder',
+    kind: 'mask',
+    asset: '/logos/shudder.svg',
+    accent: '#d92128',
+    logoWidth: '58%',
+    aspectRatio: 1042.788 / 169.157,
+  },
+  {
+    id: 'canal-plus',
+    label: 'Canal+',
+    kind: 'image',
+    asset: '/logos/canal-plus.svg',
+    accent: '#e5e5e5',
+    logoWidth: '48%',
+    aspectRatio: 312.80124 / 78.459503,
+    logoOffsetX: '-1%',
+  },
+]
+
+const BRAND_BY_ID = new Map(BRAND_LIBRARY.map((brand) => [brand.id, brand]))
+
+const BRAND_MATCHERS: Array<{ id: BrandDefinition['id']; pattern: RegExp }> = [
+  { id: 'hbo-max', pattern: /\bhbo\s*max\b/ },
+  { id: 'netflix', pattern: /\bnetflix\b/ },
+  { id: 'prime-video', pattern: /\bamazon\s+prime\b|\bprime\s+video\b/ },
+  { id: 'apple-tv-plus', pattern: /\bapple\s*tv\+?\b/ },
+  { id: 'disney-plus', pattern: /\bdisney\+?\b/ },
+  { id: 'paramount-plus', pattern: /\bparamount\+?\b/ },
+  { id: 'hulu', pattern: /\bhulu\b/ },
+  { id: 'crunchyroll', pattern: /\bcrunchyroll\b/ },
+  {
+    id: 'discovery-plus',
+    pattern: /\bdiscovery\s*(?:\+(?=\s|$)|plus\b)/,
+  },
+  { id: 'now-tv', pattern: /\bnow\s*tv\b|\bnowtv\b/ },
+  { id: 'shudder', pattern: /\bshudder\b/ },
+  { id: 'canal-plus', pattern: /\bcanal\s*(?:\+(?=\s|$)|plus\b)/ },
+  { id: 'imdb', pattern: /\bimdb\b|\binternet\s+movie\s+database\b/ },
+  { id: 'letterboxd', pattern: /\bletterboxd\b/ },
+  { id: 'new-york-times', pattern: /\bnew\s+york\s+times\b|\bny\s*times\b|\bnyt\b/ },
+  {
+    id: 'mcu',
+    pattern: /\bmcu\b|\bmarvel\s+cinematic\s+universe\b|\bmarvel\s+studios\b|\bmarvel\b/,
+  },
+  { id: 'hollywood-reporter', pattern: /\bthe\s+hollywood\s+reporter\b|\bhollywood\s+reporter\b/ },
+  { id: 'rotten-tomatoes', pattern: /\brotten\s+tomatoes\b|\brottentomatoes\b/ },
+  { id: 'tmdb', pattern: /\btmdb\b|\bthe\s+movie\s+database\b/ },
+  { id: 'trakt', pattern: /\btrakt\b/ },
+  { id: 'tvdb', pattern: /\bthe\s*tvdb\b|\btvdb\b/ },
+  { id: 'tvmaze', pattern: /\btv\s*maze\b|\btvmaze\b/ },
+  { id: 'max', pattern: /\bmax\b/ },
 ]
 
 const FALLBACK_ACCENTS = [
@@ -146,40 +328,25 @@ function accentFromSeed(seed: string) {
 
 export function detectBrand(name: string) {
   const lowerName = name.toLowerCase()
-
-  if (/\bhbo\s*max\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'hbo-max') ?? null
-  }
-
-  if (/\bnetflix\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'netflix') ?? null
-  }
-
-  if (/\bamazon\s+prime\b|\bprime\s+video\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'prime-video') ?? null
-  }
-
-  if (/\bapple\s*tv\+?\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'apple-tv-plus') ?? null
-  }
-
-  if (/\bdisney\+?\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'disney-plus') ?? null
-  }
-
-  if (/\bparamount\+?\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'paramount-plus') ?? null
-  }
-
-  if (/\bhulu\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'hulu') ?? null
-  }
-
-  if (/\bmax\b/.test(lowerName)) {
-    return BRAND_LIBRARY.find((brand) => brand.id === 'max') ?? null
+  for (const matcher of BRAND_MATCHERS) {
+    if (matcher.pattern.test(lowerName)) {
+      return BRAND_BY_ID.get(matcher.id) ?? null
+    }
   }
 
   return null
+}
+
+export function getBrandById(id: string | null | undefined) {
+  if (!id) {
+    return null
+  }
+
+  return BRAND_BY_ID.get(id) ?? null
+}
+
+export function resolveBrand(name: string, overrideId: string | null | undefined) {
+  return getBrandById(overrideId) ?? detectBrand(name)
 }
 
 export function buildPalette(seed: string, brand: BrandDefinition | null): CoverPalette {

@@ -98,7 +98,7 @@ function scaleCssExpression(expression: string, factor: number) {
   }
 
   return expression.replace(
-    /(-?\d*\.?\d+)(rem|vw|vh|px|%|em)/g,
+    /(-?\d*\.?\d+)(cqmin|cqmax|cqw|cqh|rem|vw|vh|px|%|em)/g,
     (_, rawValue: string, unit: string) =>
       `${Number.parseFloat(rawValue) * factor}${unit}`,
   )
@@ -117,6 +117,7 @@ function BrandMark({
       preset.logoScale * LOGO_VISUAL_BOOST[preset.aspectRatio],
     ),
     '--logo-aspect': `${brand.aspectRatio}`,
+    '--logo-offset-x': brand.logoOffsetX ?? '0%',
   } as CSSProperties
 
   if (brand.kind === 'mask') {
@@ -135,13 +136,20 @@ function BrandMark({
     )
   }
 
-  return (
-    <div className="brand-mark brand-mark--simple" style={baseStyle}>
-      <svg aria-label={brand.label} role="img" viewBox="0 0 24 24">
-        <path d={brand.icon.path} />
-      </svg>
-    </div>
-  )
+  if (brand.kind === 'image') {
+    return (
+      <div
+        aria-label={brand.label}
+        className="brand-mark brand-mark--image"
+        role="img"
+        style={baseStyle}
+      >
+        <img alt="" src={brand.asset} />
+      </div>
+    )
+  }
+
+  return null
 }
 
 export const CoverPreview = forwardRef<HTMLDivElement, CoverPreviewProps>(

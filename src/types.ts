@@ -32,6 +32,7 @@ export type SourceListSummary = {
   name: string
   description: string | null
   itemCount: number
+  likeCount: number
   ownerName: string | null
   updatedAt: string | null
   note: string | null

@@ -70,8 +70,17 @@ export function fetchTraktAccount(signal?: AbortSignal) {
   return fetchJson<TraktAccount>('/api/trakt/account', { signal })
 }
 
-export function fetchTraktConnectUrl() {
-  return fetchJson<{ url: string }>('/api/trakt/oauth/url')
+export function fetchTraktConnectUrl(returnTo?: string) {
+  const searchParams = new URLSearchParams()
+
+  if (returnTo) {
+    searchParams.set('returnTo', returnTo)
+  }
+
+  const query = searchParams.toString()
+  return fetchJson<{ url: string }>(
+    query ? `/api/trakt/oauth/url?${query}` : '/api/trakt/oauth/url',
+  )
 }
 
 export function fetchAuthedTraktLists(signal?: AbortSignal) {

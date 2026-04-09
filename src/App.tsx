@@ -1,5 +1,5 @@
 import { startTransition, useEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { toPng } from 'html-to-image'
 
 import './App.css'
@@ -18,7 +18,12 @@ import {
   verifyPublicMetaDb,
   verifyStremioAddon,
 } from './lib/api'
-import { buildPalette, detectBrand } from './lib/brands'
+import {
+  BRAND_LIBRARY,
+  buildPalette,
+  detectBrand,
+  resolveBrand,
+} from './lib/brands'
 import {
   ASPECT_RATIO_OPTIONS,
   DEFAULT_ASPECT_RATIO,
@@ -169,6 +174,10 @@ const TITLE_SIZE_OPTIONS = [
   { id: '140', label: '140%', scale: 1.4 },
 ] as const
 
+const BRAND_PICKER_OPTIONS = [...BRAND_LIBRARY].sort((a, b) =>
+  a.label.localeCompare(b.label),
+)
+
 type CoverFontId = (typeof COVER_FONT_OPTIONS)[number]['id']
 type TitleSizeId = (typeof TITLE_SIZE_OPTIONS)[number]['id']
 type BackgroundMode = 'default' | 'custom' | 'transparent' | 'tint'
@@ -179,6 +188,7 @@ type CoverEditorState = {
   aspectRatio: AspectRatioId
   backgroundColor: string | null
   backgroundMode: BackgroundMode
+  brandOverrideId: string | null
   designFamilyId: DesignFamilyId
   displayMode: 'auto' | 'text'
   posterLayoutId: PosterLayoutId
@@ -200,7 +210,6 @@ type SelectedCoverState = {
 
 type CoverPreviewModel = {
   activeTitle: string
-  backgroundHelpText: string
   backgroundOverride: string | null
   brand: ReturnType<typeof detectBrand>
   posterLayout: ReturnType<typeof getPosterLayoutPreset>
@@ -230,11 +239,11 @@ const STEP_DETAILS: Record<
   },
   2: {
     eyebrow: 'Select Lists',
-    title: 'Pick the lists you want',
+    title: '',
   },
   3: {
     eyebrow: 'Preview Images',
-    title: 'Review and edit each cover',
+    title: '',
   },
   4: {
     eyebrow: 'Final Images',
@@ -360,7 +369,8 @@ function createDefaultEditorState(listName: string): CoverEditorState {
   return {
     aspectRatio: DEFAULT_ASPECT_RATIO,
     backgroundColor: null,
-    backgroundMode: 'default',
+    backgroundMode: 'tint',
+    brandOverrideId: null,
     designFamilyId: DEFAULT_DESIGN_FAMILY,
     displayMode: detectBrand(listName) ? 'auto' : 'text',
     posterLayoutId: DEFAULT_POSTER_LAYOUT,
@@ -391,26 +401,6 @@ function sanitizeDownloadName(value: string) {
     .replace(/^-+|-+$/g, '') || 'cover'
 }
 
-function getBackgroundHelpText(mode: BackgroundMode) {
-  if (mode === 'transparent') {
-    return 'Removes the backdrop in both preview and export.'
-  }
-
-  if (mode === 'tint') {
-    return 'Keeps the accent hue but removes the dark base.'
-  }
-
-  if (mode === 'custom') {
-    return 'Uses your own accent color for the cover backdrop.'
-  }
-
-  return 'Uses the style backdrop exactly as designed.'
-}
-
-function getListCountText(count: number) {
-  return `${count} ${count === 1 ? 'list' : 'lists'}`
-}
-
 function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
   const selectedPreset = getDesignPreset(
     cover.editor.aspectRatio,
@@ -427,8 +417,8 @@ function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
     TITLE_SIZE_OPTIONS.find((option) => option.id === cover.editor.titleSizeId) ??
     TITLE_SIZE_OPTIONS[3]
   const activeTitle = cover.editor.title.trim() || cover.list.name || DEFAULT_TITLE
-  const detectedBrand = detectBrand(activeTitle)
-  const activePalette = buildPalette(activeTitle, detectedBrand)
+  const activeBrand = resolveBrand(activeTitle, cover.editor.brandOverrideId)
+  const activePalette = buildPalette(activeTitle, activeBrand)
   const usesAlphaBackground =
     cover.editor.backgroundMode === 'transparent' ||
     cover.editor.backgroundMode === 'tint'
@@ -448,7 +438,7 @@ function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
   const tintWash =
     cover.editor.backgroundMode === 'tint'
       ? cover.editor.backgroundColor
-        ? withAlpha(cover.editor.backgroundColor, detectedBrand ? 0.09 : 0.08)
+        ? withAlpha(cover.editor.backgroundColor, activeBrand ? 0.09 : 0.08)
         : activePalette.wash
       : null
   const tintLine =
@@ -458,7 +448,7 @@ function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
         : activePalette.line
       : null
   const useBrandMark =
-    cover.editor.displayMode === 'auto' && detectedBrand !== null
+    cover.editor.displayMode === 'auto' && activeBrand !== null
   const posters = buildPosterDeck(
     cover.items,
     `${cover.key}:${cover.fileName}`,
@@ -467,9 +457,8 @@ function buildPreviewModel(cover: SelectedCoverState): CoverPreviewModel {
 
   return {
     activeTitle,
-    backgroundHelpText: getBackgroundHelpText(cover.editor.backgroundMode),
     backgroundOverride,
-    brand: detectedBrand,
+    brand: activeBrand,
     posterLayout: selectedPosterLayout,
     posters,
     preset: selectedPreset,
@@ -501,8 +490,184 @@ function getSourceSectionLabel(list: SourceListSummary) {
   return list.ownerName ? `By ${list.ownerName}` : list.sourceLabel
 }
 
+function formatHandle(value: string | null) {
+  if (!value) {
+    return null
+  }
+
+  return value.startsWith('@') ? value : `@${value}`
+}
+
+function getDiscoverOwnerLabel(list: SourceListSummary) {
+  return formatHandle(list.ownerName) ?? '@trakt'
+}
+
+function getMyListMeta(list: SourceListSummary) {
+  if (list.sourceKind === 'stremio') {
+    return list.ownerName ?? 'Addon catalogue'
+  }
+
+  if (list.collectionKind === 'liked') {
+    return 'Liked list'
+  }
+
+  if (list.collectionKind === 'watchlist') {
+    return 'Watchlist'
+  }
+
+  if (list.sourceKind === 'publicmetadb') {
+    return 'Personal list'
+  }
+
+  return formatHandle(list.ownerName) ?? getSourceSectionLabel(list)
+}
+
+function getCountLabel(count: number, singular: string, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`
+}
+
+function sortDiscoverListsByPopularity(a: SourceListSummary, b: SourceListSummary) {
+  if (b.likeCount !== a.likeCount) {
+    return b.likeCount - a.likeCount
+  }
+
+  if (b.itemCount !== a.itemCount) {
+    return b.itemCount - a.itemCount
+  }
+
+  return a.name.localeCompare(b.name)
+}
+
+function sortListsByName(a: SourceListSummary, b: SourceListSummary) {
+  return a.name.localeCompare(b.name)
+}
+
+function cloneEditorState(editor: CoverEditorState): CoverEditorState {
+  return { ...editor }
+}
+
+function OverlayScrollArea({
+  children,
+  className,
+}: {
+  children: ReactNode
+  className: string
+}) {
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const hideTimeoutRef = useRef<number | null>(null)
+  const [thumbHeight, setThumbHeight] = useState(0)
+  const [thumbOffset, setThumbOffset] = useState(0)
+  const [isScrollable, setIsScrollable] = useState(false)
+  const [isScrolling, setIsScrolling] = useState(false)
+
+  function updateThumb() {
+    const node = viewportRef.current
+
+    if (!node) {
+      return
+    }
+
+    const { clientHeight, scrollHeight, scrollTop } = node
+    const nextScrollable = scrollHeight - clientHeight > 2
+
+    setIsScrollable(nextScrollable)
+
+    if (!nextScrollable) {
+      setThumbHeight(0)
+      setThumbOffset(0)
+      return
+    }
+
+    const visibilityRatio = clientHeight / scrollHeight
+    const nextThumbHeight = Math.max(clientHeight * visibilityRatio, 26)
+    const maxTrackOffset = Math.max(clientHeight - nextThumbHeight, 0)
+    const maxScrollTop = Math.max(scrollHeight - clientHeight, 1)
+    const nextThumbOffset = maxTrackOffset * (scrollTop / maxScrollTop)
+
+    setThumbHeight(nextThumbHeight)
+    setThumbOffset(nextThumbOffset)
+  }
+
+  useEffect(() => {
+    updateThumb()
+  })
+
+  useEffect(() => {
+    const node = viewportRef.current
+
+    if (!node) {
+      return
+    }
+
+    const handleScroll = () => {
+      updateThumb()
+      setIsScrolling(true)
+
+      if (hideTimeoutRef.current) {
+        window.clearTimeout(hideTimeoutRef.current)
+      }
+
+      hideTimeoutRef.current = window.setTimeout(() => {
+        setIsScrolling(false)
+      }, 520)
+    }
+
+    const resizeObserver = new ResizeObserver(() => {
+      updateThumb()
+    })
+    const mutationObserver = new MutationObserver(() => {
+      updateThumb()
+    })
+
+    resizeObserver.observe(node)
+    mutationObserver.observe(node, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    window.addEventListener('resize', updateThumb)
+    node.addEventListener('scroll', handleScroll, { passive: true })
+    updateThumb()
+
+    return () => {
+      if (hideTimeoutRef.current) {
+        window.clearTimeout(hideTimeoutRef.current)
+      }
+
+      resizeObserver.disconnect()
+      mutationObserver.disconnect()
+      window.removeEventListener('resize', updateThumb)
+      node.removeEventListener('scroll', handleScroll)
+    }
+  }, [])
+
+  return (
+    <div
+      className={`scroll-overlay ${isScrollable ? 'is-scrollable' : ''} ${
+        isScrolling ? 'is-scrolling' : ''
+      }`}
+    >
+      <div className={className} ref={viewportRef}>
+        {children}
+      </div>
+      <div className="scroll-overlay__indicator" aria-hidden="true">
+        <span
+          className="scroll-overlay__thumb"
+          style={
+            {
+              '--scroll-thumb-height': `${thumbHeight}px`,
+              '--scroll-thumb-offset': `${thumbOffset}px`,
+            } as CSSProperties
+          }
+        />
+      </div>
+    </div>
+  )
+}
+
 function App() {
   const previewNodesRef = useRef<Record<string, HTMLDivElement | null>>({})
+  const coverLoadControllersRef = useRef<Map<string, AbortController>>(new Map())
 
   const [currentStep, setCurrentStep] = useState<WizardStep>(1)
   const [editingCoverKey, setEditingCoverKey] = useState<string | null>(null)
@@ -545,6 +710,8 @@ function App() {
   const [activeListTab, setActiveListTab] = useState<'discover' | 'mine'>(
     'discover',
   )
+  const [discoverSearchQuery, setDiscoverSearchQuery] = useState('')
+  const [myListsSearchQuery, setMyListsSearchQuery] = useState('')
   const [expandedSources, setExpandedSources] = useState({
     publicmetadb: true,
     stremio: true,
@@ -554,6 +721,8 @@ function App() {
   const [coversByKey, setCoversByKey] = useState<
     Record<string, SelectedCoverState>
   >({})
+  const [editingEditorDraft, setEditingEditorDraft] =
+    useState<CoverEditorState | null>(null)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
 
   const selectedCovers = selectedListKeys
@@ -561,14 +730,49 @@ function App() {
     .filter((cover): cover is SelectedCoverState => Boolean(cover))
   const editingCover =
     editingCoverKey && coversByKey[editingCoverKey]
-      ? coversByKey[editingCoverKey]
+      ? {
+          ...coversByKey[editingCoverKey],
+          editor:
+            editingEditorDraft ?? coversByKey[editingCoverKey].editor,
+        }
       : null
   const hasConnectedMyLists =
     traktAccount.connected ||
     publicMetaDbStatus === 'connected' ||
     stremioStatus === 'connected'
-  const activeStepMeta = STEP_DETAILS[currentStep]
-  const discoverFeatured = discoverLists.slice(0, 5)
+  const activeStepMeta =
+    currentStep === 3 && editingCover
+      ? {
+          eyebrow: 'Edit Image',
+          title: '',
+        }
+      : STEP_DETAILS[currentStep]
+  const hasStepHeaderCopy = Boolean(activeStepMeta.eyebrow || activeStepMeta.title)
+  const rankedDiscoverLists = [...discoverLists].sort(sortDiscoverListsByPopularity)
+  const discoverSearchNeedle = discoverSearchQuery.trim().toLowerCase()
+  const myListsSearchNeedle = myListsSearchQuery.trim().toLowerCase()
+  const isSearchingMyLists = myListsSearchNeedle.length > 0
+  const filterByName = (list: SourceListSummary, needle: string) =>
+    list.name.toLowerCase().includes(needle)
+  const filteredDiscoverLists = rankedDiscoverLists.filter((list) =>
+    discoverSearchNeedle ? filterByName(list, discoverSearchNeedle) : true,
+  )
+  const filteredTraktLists = [...traktLists]
+    .sort(sortListsByName)
+    .filter((list) => (myListsSearchNeedle ? filterByName(list, myListsSearchNeedle) : true))
+  const filteredPublicMetaDbLists = [...publicMetaDbLists]
+    .sort(sortListsByName)
+    .filter((list) => (myListsSearchNeedle ? filterByName(list, myListsSearchNeedle) : true))
+  const filteredStremioLists = [...(stremioManifest?.lists ?? [])]
+    .sort(sortListsByName)
+    .filter((list) => (myListsSearchNeedle ? filterByName(list, myListsSearchNeedle) : true))
+  const hasAnyFilteredMyLists =
+    filteredTraktLists.length > 0 ||
+    filteredPublicMetaDbLists.length > 0 ||
+    filteredStremioLists.length > 0
+  const isTraktSourceOpen = expandedSources.trakt || isSearchingMyLists
+  const isPublicMetaDbSourceOpen = expandedSources.publicmetadb || isSearchingMyLists
+  const isStremioSourceOpen = expandedSources.stremio || isSearchingMyLists
   const readyCoverCount = selectedCovers.filter(
     (cover) => cover.itemsStatus === 'ready',
   ).length
@@ -612,43 +816,25 @@ function App() {
   }, [])
 
   useEffect(() => {
-    function handleMessage(event: MessageEvent) {
-      if (event.origin !== window.location.origin) {
-        return
-      }
+    const url = new URL(window.location.href)
+    const traktStatusParam = url.searchParams.get('trakt')
+    const traktMessageParam = url.searchParams.get('trakt_message')
 
-      if (event.data?.type !== 'betterer-trakt-auth') {
-        return
-      }
-
-      if (!event.data.success) {
-        setTraktStatus('error')
-        setErrorMessage(event.data.message ?? 'Trakt sign-in did not complete.')
-        return
-      }
-
-      setFlashMessage(event.data.message ?? 'Trakt connected.')
-      setErrorMessage(null)
-
-      void fetchTraktAccount()
-        .then((account) => {
-          startTransition(() => {
-            setTraktAccount(account)
-            setTraktStatus(account.connected ? 'connected' : 'idle')
-          })
-        })
-        .catch((error) => {
-          setTraktStatus('error')
-          setErrorMessage(
-            error instanceof Error
-              ? error.message
-              : 'Could not refresh the Trakt account.',
-          )
-        })
+    if (!traktStatusParam) {
+      return
     }
 
-    window.addEventListener('message', handleMessage)
-    return () => window.removeEventListener('message', handleMessage)
+    if (traktStatusParam === 'connected') {
+      setFlashMessage(traktMessageParam ?? 'Trakt connected.')
+      setErrorMessage(null)
+    } else {
+      setTraktStatus('error')
+      setErrorMessage(traktMessageParam ?? 'Trakt sign-in did not complete.')
+    }
+
+    url.searchParams.delete('trakt')
+    url.searchParams.delete('trakt_message')
+    window.history.replaceState({}, '', url.toString())
   }, [])
 
   useEffect(() => {
@@ -746,81 +932,111 @@ function App() {
   }, [traktAccount.connected])
 
   useEffect(() => {
+    if (editingCoverKey && !coversByKey[editingCoverKey]) {
+      setEditingCoverKey(null)
+      setEditingEditorDraft(null)
+    }
+  }, [coversByKey, editingCoverKey])
+
+  useEffect(() => {
     if (currentStep < 3) {
       return
     }
 
-    const controller = new AbortController()
+    const pendingCovers = selectedListKeys
+      .map((key) => coversByKey[key])
+      .filter(
+        (cover): cover is SelectedCoverState =>
+          Boolean(cover) &&
+          cover.itemsStatus === 'idle' &&
+          !coverLoadControllersRef.current.has(cover.key),
+      )
 
-    async function loadMissingCoverItems() {
-      const pendingCovers = selectedListKeys
-        .map((key) => coversByKey[key])
-        .filter(
-          (cover): cover is SelectedCoverState =>
-            Boolean(cover) && cover.itemsStatus === 'idle',
-        )
+    for (const cover of pendingCovers) {
+      const controller = new AbortController()
+      coverLoadControllersRef.current.set(cover.key, controller)
 
-      await Promise.all(
-        pendingCovers.map(async (cover) => {
-          setCoversByKey((current) => ({
-            ...current,
-            [cover.key]: {
-              ...current[cover.key],
-              errorMessage: null,
-              itemsStatus: 'loading',
-            },
-          }))
+      setCoversByKey((current) => {
+        const currentCover = current[cover.key]
 
-          try {
-            let items: CoverMediaItem[] = []
+        if (!currentCover || currentCover.itemsStatus !== 'idle') {
+          return current
+        }
 
-            if (cover.list.sourceKind === 'trakt-public') {
-              items = await fetchPublicTraktItems(
-                cover.list.ownerName ?? publicTraktUsername,
-                cover.list.id,
-                controller.signal,
-              )
-            } else if (cover.list.sourceKind === 'trakt') {
-              items = await fetchAuthedTraktItems(cover.list.id, controller.signal)
-            } else if (cover.list.sourceKind === 'publicmetadb') {
-              items = await fetchPublicMetaDbItems(publicMetaDbKey, cover.list.id)
-            } else {
-              items = await fetchStremioItems(stremioManifestUrl, cover.list.id)
+        return {
+          ...current,
+          [cover.key]: {
+            ...currentCover,
+            errorMessage: null,
+            itemsStatus: 'loading',
+          },
+        }
+      })
+
+      void (async () => {
+        try {
+          let items: CoverMediaItem[] = []
+
+          if (cover.list.sourceKind === 'trakt-public') {
+            items = await fetchPublicTraktItems(
+              cover.list.ownerName ?? publicTraktUsername,
+              cover.list.id,
+              controller.signal,
+            )
+          } else if (cover.list.sourceKind === 'trakt') {
+            items = await fetchAuthedTraktItems(cover.list.id, controller.signal)
+          } else if (cover.list.sourceKind === 'publicmetadb') {
+            items = await fetchPublicMetaDbItems(publicMetaDbKey, cover.list.id)
+          } else {
+            items = await fetchStremioItems(stremioManifestUrl, cover.list.id)
+          }
+
+          setCoversByKey((current) => {
+            const currentCover = current[cover.key]
+
+            if (!currentCover) {
+              return current
             }
 
-            setCoversByKey((current) => ({
+            return {
               ...current,
               [cover.key]: {
-                ...current[cover.key],
+                ...currentCover,
                 errorMessage: null,
                 items,
                 itemsStatus: 'ready',
               },
-            }))
-          } catch (error) {
-            if (controller.signal.aborted) {
-              return
+            }
+          })
+        } catch (error) {
+          if (controller.signal.aborted) {
+            return
+          }
+
+          setCoversByKey((current) => {
+            const currentCover = current[cover.key]
+
+            if (!currentCover) {
+              return current
             }
 
-            setCoversByKey((current) => ({
+            return {
               ...current,
               [cover.key]: {
-                ...current[cover.key],
+                ...currentCover,
                 errorMessage:
                   error instanceof Error
                     ? error.message
                     : 'Could not load poster items for this list.',
                 itemsStatus: 'error',
               },
-            }))
-          }
-        }),
-      )
+            }
+          })
+        } finally {
+          coverLoadControllersRef.current.delete(cover.key)
+        }
+      })()
     }
-
-    void loadMissingCoverItems()
-
-    return () => controller.abort()
   }, [
     coversByKey,
     currentStep,
@@ -829,6 +1045,18 @@ function App() {
     selectedListKeys,
     stremioManifestUrl,
   ])
+
+  useEffect(() => {
+    const controllers = coverLoadControllersRef.current
+
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort()
+      }
+
+      controllers.clear()
+    }
+  }, [])
 
   function updateCover(
     key: string,
@@ -848,6 +1076,55 @@ function App() {
     })
   }
 
+  function updateEditingEditor(
+    updater: (editor: CoverEditorState) => CoverEditorState,
+  ) {
+    setEditingEditorDraft((current) => (current ? updater(current) : current))
+  }
+
+  function handleStartEditingCover(key: string) {
+    const cover = coversByKey[key]
+
+    if (!cover) {
+      return
+    }
+
+    setEditingEditorDraft(cloneEditorState(cover.editor))
+    setEditingCoverKey(key)
+  }
+
+  function handleCancelEditingCover() {
+    setEditingEditorDraft(null)
+    setEditingCoverKey(null)
+  }
+
+  function handleSaveEditingCover() {
+    if (!editingCoverKey || !editingEditorDraft) {
+      setEditingCoverKey(null)
+      setEditingEditorDraft(null)
+      return
+    }
+
+    setCoversByKey((current) => {
+      const cover = current[editingCoverKey]
+
+      if (!cover) {
+        return current
+      }
+
+      return {
+        ...current,
+        [editingCoverKey]: {
+          ...cover,
+          editor: cloneEditorState(editingEditorDraft),
+        },
+      }
+    })
+
+    setEditingEditorDraft(null)
+    setEditingCoverKey(null)
+  }
+
   function handleToggleList(list: SourceListSummary) {
     setSelectedListKeys((current) => {
       const isSelected = current.includes(list.id)
@@ -855,6 +1132,7 @@ function App() {
       if (isSelected) {
         if (editingCoverKey === list.id) {
           setEditingCoverKey(null)
+          setEditingEditorDraft(null)
         }
 
         return current.filter((entry) => entry !== list.id)
@@ -879,16 +1157,9 @@ function App() {
       setTraktStatus('verifying')
       setErrorMessage(null)
 
-      const { url } = await fetchTraktConnectUrl()
-      const popup = window.open(
-        url,
-        'betterer-trakt-auth',
-        'popup=yes,width=640,height=760',
-      )
-
-      if (!popup) {
-        window.location.href = url
-      }
+      const returnTo = `${window.location.origin}${window.location.pathname}`
+      const { url } = await fetchTraktConnectUrl(returnTo)
+      window.location.assign(url)
     } catch (error) {
       setTraktStatus('error')
       setErrorMessage(
@@ -1031,7 +1302,7 @@ function App() {
     const activePalette = buildPalette(preview.activeTitle, preview.brand)
     const frameStyle = {
       '--frame-aspect': preview.preset.frameAspect,
-      '--frame-max-width': variant === 'compact' ? '100%' : preview.preset.frameMaxWidth,
+      '--frame-max-width': preview.preset.frameMaxWidth,
       '--frame-preview-scale': preview.preset.previewScale,
     } as CSSProperties
 
@@ -1067,12 +1338,12 @@ function App() {
     )
   }
 
-  function renderListCard(list: SourceListSummary) {
+  function renderDiscoverListCard(list: SourceListSummary) {
     const isSelected = selectedListKeys.includes(list.id)
 
     return (
       <button
-        className={`list-card ${isSelected ? 'is-selected' : ''}`}
+        className={`list-card list-card--discover ${isSelected ? 'is-selected' : ''}`}
         key={list.id}
         onClick={() => handleToggleList(list)}
         type="button"
@@ -1083,42 +1354,42 @@ function App() {
         <div className="list-card__body">
           <div className="list-card__line">
             <h3>{list.name}</h3>
-            <span className="panel-badge panel-badge--quiet">
-              {list.itemCount ? `${list.itemCount} items` : 'Open list'}
-            </span>
+            {list.itemCount > 0 ? (
+              <span className="list-count-pill">
+                {getCountLabel(list.itemCount, 'item')}
+              </span>
+            ) : null}
           </div>
-          <p className="list-card__meta">{getSourceSectionLabel(list)}</p>
-          {list.description ? (
-            <p className="list-card__description">{list.description}</p>
-          ) : null}
-        </div>
-        <div className="list-card__aside">
-          <span className="panel-badge">{list.sourceLabel}</span>
-          <span className="list-card__selection-copy">
-            {list.note ?? (isSelected ? 'Selected' : 'Tap to select')}
-          </span>
+          <p className="list-card__meta">{getDiscoverOwnerLabel(list)}</p>
         </div>
       </button>
     )
   }
 
-  function renderDiscoverTile(list: SourceListSummary) {
+  function renderMyListCard(list: SourceListSummary) {
     const isSelected = selectedListKeys.includes(list.id)
-    const tilePalette = buildPalette(list.name, detectBrand(list.name))
 
     return (
       <button
-        className={`discover-tile ${isSelected ? 'is-selected' : ''}`}
+        className={`list-card list-card--mine ${isSelected ? 'is-selected' : ''}`}
         key={list.id}
         onClick={() => handleToggleList(list)}
-        style={{ '--tile-accent': tilePalette.accent } as CSSProperties}
         type="button"
       >
-        <span className="discover-tile__eyebrow">{list.sourceLabel}</span>
-        <strong>{list.name}</strong>
-        <span className="discover-tile__meta">
-          {list.itemCount ? `${list.itemCount} items` : 'Open list'}
-        </span>
+        <div className="list-card__checkbox" aria-hidden="true">
+          <span className={isSelected ? 'is-selected' : ''} />
+        </div>
+        <div className="list-card__body">
+          <div className="list-card__line">
+            <h3>{list.name}</h3>
+            {list.itemCount > 0 ? (
+              <span className="list-count-pill">
+                {getCountLabel(list.itemCount, 'item')}
+              </span>
+            ) : null}
+          </div>
+          <p className="list-card__meta">{getMyListMeta(list)}</p>
+        </div>
       </button>
     )
   }
@@ -1133,19 +1404,6 @@ function App() {
             <p className="panel-heading__eyebrow">{cover.list.sourceLabel}</p>
             <h3>{cover.list.name}</h3>
           </div>
-          <span
-            className={`preview-status ${
-              cover.itemsStatus === 'ready' ? 'preview-status--ready' : ''
-            }`}
-          >
-            {cover.itemsStatus === 'loading'
-              ? 'Loading'
-              : cover.itemsStatus === 'error'
-                ? 'Issue'
-                : cover.itemsStatus === 'ready'
-                  ? 'Ready'
-                  : 'Queued'}
-          </span>
         </div>
 
         <div className="cover-card__preview">{renderCoverFrame(cover, 'compact')}</div>
@@ -1154,8 +1412,10 @@ function App() {
           List name
         </label>
         <input
+          autoComplete="off"
           className="field-input field-input--compact"
           id={`cover-name-${cover.key}`}
+          name={`cover_name_${cover.key}`}
           onChange={(event) => {
             const nextValue = event.target.value
 
@@ -1168,8 +1428,8 @@ function App() {
           value={cover.fileName}
         />
 
-        <p className="field-note field-note--compact">
-          Image title stays in edit mode. This name is for your cover set and export.
+        <p className="field-note field-note--compact field-note--single-line">
+          Export name only. Edit image to change the cover title.
         </p>
 
         {cover.errorMessage ? (
@@ -1185,7 +1445,7 @@ function App() {
         <div className="panel-actions">
           <button
             className="action-button action-button--ghost"
-            onClick={() => setEditingCoverKey(cover.key)}
+            onClick={() => handleStartEditingCover(cover.key)}
             type="button"
           >
             Edit image
@@ -1206,18 +1466,28 @@ function App() {
     <main className="app-shell">
       <section className="intro intro--app">
         <h1>betterer-covers</h1>
-        <p className="intro__lede">Dynamic cover images for Fusion collections.</p>
+        <p className="intro__lede">Build poster-dynamic Fusion collections covers</p>
       </section>
 
       {errorMessage ? <div className="error-banner">{errorMessage}</div> : null}
       {flashMessage ? <div className="success-banner">{flashMessage}</div> : null}
 
       <section className="wizard-shell">
-        <div className="wizard-shell__head">
-          <div>
-            <p className="panel-heading__eyebrow">{activeStepMeta.eyebrow}</p>
-            {currentStep === 1 ? null : <h2>{activeStepMeta.title}</h2>}
-          </div>
+        <div
+          className={`wizard-shell__head ${
+            hasStepHeaderCopy ? '' : 'wizard-shell__head--status-only'
+          }`}
+        >
+          {hasStepHeaderCopy ? (
+            <div>
+              {activeStepMeta.eyebrow ? (
+                <p className="panel-heading__eyebrow">{activeStepMeta.eyebrow}</p>
+              ) : null}
+              {currentStep !== 1 && activeStepMeta.title ? (
+                <h2>{activeStepMeta.title}</h2>
+              ) : null}
+            </div>
+          ) : null}
           <div className="wizard-shell__status">
             <span className="wizard-shell__step">Step {currentStep} of 4</span>
           </div>
@@ -1256,10 +1526,19 @@ function App() {
                 <div className="account-card__reveal">
                   <div className="account-card__input-row">
                     <input
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      autoCorrect="off"
                       className="field-input field-input--compact"
-                      id="public-trakt-user"
+                      data-1p-ignore="true"
+                      data-form-type="other"
+                      data-lpignore="true"
+                      id="trakt-public-handle"
+                      inputMode="text"
+                      name="trakt_public_handle"
                       onChange={(event) => setPublicTraktDraft(event.target.value)}
                       placeholder="Enter username"
+                      spellCheck={false}
                       type="text"
                       value={publicTraktDraft}
                     />
@@ -1346,10 +1625,19 @@ function App() {
                 <div className="account-card__reveal">
                   <div className="account-card__input-row">
                     <input
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      autoCorrect="off"
                       className="field-input field-input--compact"
+                      data-1p-ignore="true"
+                      data-form-type="other"
+                      data-lpignore="true"
                       id="publicmetadb-key"
+                      inputMode="text"
+                      name="publicmetadb_api_key"
                       onChange={(event) => setPublicMetaDbKeyDraft(event.target.value)}
                       placeholder="Paste API Key"
+                      spellCheck={false}
                       type="text"
                       value={publicMetaDbKeyDraft}
                     />
@@ -1375,7 +1663,7 @@ function App() {
                 <div className="account-card__main">
                   <h3>Stremio Addons</h3>
                   <p className="account-card__copy">
-                    Import catalogues from AIOMetada or others
+                    Import catalogues from AIOMetadata or others
                   </p>
                   {isStremioConnected ? (
                     <p className="account-card__status is-connected">Connected</p>
@@ -1399,10 +1687,19 @@ function App() {
                 <div className="account-card__reveal">
                   <div className="account-card__input-row">
                     <input
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      autoCorrect="off"
                       className="field-input field-input--compact"
+                      data-1p-ignore="true"
+                      data-form-type="other"
+                      data-lpignore="true"
                       id="stremio-manifest"
+                      inputMode="url"
+                      name="stremio_manifest_url"
                       onChange={(event) => setStremioManifestDraft(event.target.value)}
                       placeholder="Paste manifest URL"
+                      spellCheck={false}
                       type="url"
                       value={stremioManifestDraft}
                     />
@@ -1437,13 +1734,6 @@ function App() {
       {currentStep === 2 ? (
         <section className="wizard-body">
           <section className="list-toolbar">
-            <div className="panel-heading panel-heading--solo">
-              <div>
-                <p className="panel-heading__eyebrow">Step 2</p>
-                <h2>Select Lists</h2>
-              </div>
-            </div>
-
             <div className="segmented-control list-tabs" role="tablist" aria-label="List tabs">
               <button
                 aria-selected={activeListTab === 'discover'}
@@ -1465,129 +1755,213 @@ function App() {
           </section>
 
           {activeListTab === 'discover' ? (
-            <>
-              {discoverFeatured.length > 0 ? (
-                <section className="panel-block panel-block--surface discover-strip">
-                  <div className="panel-heading panel-heading--solo">
-                    <div>
-                      <p className="panel-heading__eyebrow">Featured From @{publicTraktUsername}</p>
-                    </div>
-                  </div>
-                  <div className="discover-strip__rail">
-                    {discoverFeatured.map((list) => renderDiscoverTile(list))}
-                  </div>
-                </section>
-              ) : null}
+            <section className="list-tab-pane">
+              <div className="list-toolbar__search">
+                <input
+                  autoComplete="off"
+                  className="field-input field-input--compact"
+                  name="discover_list_search"
+                  onChange={(event) => setDiscoverSearchQuery(event.target.value)}
+                  placeholder="Search lists"
+                  type="search"
+                  value={discoverSearchQuery}
+                />
+              </div>
 
-              <section className="wizard-grid wizard-grid--lists">
-                {discoverStatus === 'loading' ? (
-                  <div className="empty-state">
-                    Loading public lists from @{publicTraktUsername}…
+              <section className="panel-block panel-block--surface list-scroll-surface">
+                <div className="panel-heading panel-heading--solo">
+                  <div>
+                    <p className="panel-heading__eyebrow">
+                      Featured from {formatHandle(publicTraktUsername)}
+                    </p>
                   </div>
-                ) : discoverLists.length > 0 ? (
-                  discoverLists.map((list) => renderListCard(list))
-                ) : (
-                  <div className="empty-state">
-                    No public lists were found for @{publicTraktUsername}.
-                  </div>
-                )}
+                </div>
+
+                <OverlayScrollArea className="list-scroll-surface__body">
+                  <section className="wizard-grid wizard-grid--lists">
+                    {discoverStatus === 'loading' ? (
+                      <div className="empty-state">
+                        Loading public lists from {formatHandle(publicTraktUsername)}…
+                      </div>
+                    ) : filteredDiscoverLists.length > 0 ? (
+                      filteredDiscoverLists.map((list) => renderDiscoverListCard(list))
+                    ) : (
+                      <div className="empty-state">
+                        {discoverSearchNeedle
+                          ? `No lists match “${discoverSearchQuery.trim()}”.`
+                          : `No public lists were found for ${formatHandle(publicTraktUsername)}.`}
+                      </div>
+                    )}
+                  </section>
+                </OverlayScrollArea>
               </section>
-            </>
+            </section>
           ) : null}
 
           {activeListTab === 'mine' ? (
-            <section className="panel-stack">
+            <section className="list-tab-pane">
+              <div className="list-toolbar__search">
+                <input
+                  autoComplete="off"
+                  className="field-input field-input--compact"
+                  disabled={!hasConnectedMyLists}
+                  name="my_list_search"
+                  onChange={(event) => setMyListsSearchQuery(event.target.value)}
+                  placeholder="Search lists"
+                  type="search"
+                  value={myListsSearchQuery}
+                />
+              </div>
+
               {!hasConnectedMyLists ? (
                 <div className="empty-state">Connect an account to see your list</div>
               ) : (
-                <>
-                  <section className="panel-block panel-block--surface">
-                    <button
-                      className="source-group__toggle"
-                      onClick={() =>
-                        setExpandedSources((current) => ({
-                          ...current,
-                          trakt: !current.trakt,
-                        }))
-                      }
-                      type="button"
-                    >
-                      <span>Trakt</span>
-                      <span>{traktLists.length ? getListCountText(traktLists.length) : 'Not connected'}</span>
-                    </button>
-                    {expandedSources.trakt ? (
-                      traktAccount.connected && traktLists.length > 0 ? (
-                        <div className="wizard-grid wizard-grid--lists">
-                          {traktLists.map((list) => renderListCard(list))}
+                <section className="panel-stack panel-stack--sources">
+                    <section className="panel-block panel-block--surface source-group">
+                      <button
+                        className="source-group__toggle"
+                        onClick={() =>
+                          setExpandedSources((current) => ({
+                            ...current,
+                            trakt: !current.trakt,
+                          }))
+                        }
+                        type="button"
+                      >
+                        <div className="source-group__head">
+                          <p className="panel-heading__eyebrow">Trakt</p>
+                          {traktAccount.connected && traktLists.length > 0 ? (
+                            <span className="source-group__count">
+                              {getCountLabel(traktLists.length, 'list')}
+                            </span>
+                          ) : (
+                            <span className="source-group__status">Not connected</span>
+                          )}
                         </div>
-                      ) : (
-                        <div className="empty-inline">Connect Trakt to load your lists and liked lists.</div>
-                      )
-                    ) : null}
-                  </section>
+                      </button>
+                      {isTraktSourceOpen ? (
+                        traktAccount.connected ? (
+                          filteredTraktLists.length > 0 ? (
+                            <OverlayScrollArea className="source-group__content">
+                              <div className="wizard-grid wizard-grid--lists">
+                                {filteredTraktLists.map((list) => renderMyListCard(list))}
+                              </div>
+                            </OverlayScrollArea>
+                          ) : myListsSearchNeedle ? null : (
+                            <OverlayScrollArea className="source-group__content">
+                              <div className="empty-inline">No Trakt lists available right now.</div>
+                            </OverlayScrollArea>
+                          )
+                        ) : (
+                          <OverlayScrollArea className="source-group__content">
+                            <div className="empty-inline">
+                              Connect Trakt to load your lists and liked lists.
+                            </div>
+                          </OverlayScrollArea>
+                        )
+                      ) : null}
+                    </section>
 
-                  <section className="panel-block panel-block--surface">
-                    <button
-                      className="source-group__toggle"
-                      onClick={() =>
-                        setExpandedSources((current) => ({
-                          ...current,
-                          publicmetadb: !current.publicmetadb,
-                        }))
-                      }
-                      type="button"
-                    >
-                      <span>PublicMetaDB</span>
-                      <span>
-                        {publicMetaDbLists.length
-                          ? getListCountText(publicMetaDbLists.length)
-                          : 'Not connected'}
-                      </span>
-                    </button>
-                    {expandedSources.publicmetadb ? (
-                      publicMetaDbStatus === 'connected' && publicMetaDbLists.length > 0 ? (
-                        <div className="wizard-grid wizard-grid--lists">
-                          {publicMetaDbLists.map((list) => renderListCard(list))}
+                    <section className="panel-block panel-block--surface source-group">
+                      <button
+                        className="source-group__toggle"
+                        onClick={() =>
+                          setExpandedSources((current) => ({
+                            ...current,
+                            publicmetadb: !current.publicmetadb,
+                          }))
+                        }
+                        type="button"
+                      >
+                        <div className="source-group__head">
+                          <p className="panel-heading__eyebrow">PublicMetaDB</p>
+                          {publicMetaDbStatus === 'connected' && publicMetaDbLists.length > 0 ? (
+                            <span className="source-group__count">
+                              {getCountLabel(publicMetaDbLists.length, 'list')}
+                            </span>
+                          ) : (
+                            <span className="source-group__status">Not connected</span>
+                          )}
                         </div>
-                      ) : (
-                        <div className="empty-inline">
-                          Add a PublicMetaDB API key to load your lists and watchlists.
-                        </div>
-                      )
-                    ) : null}
-                  </section>
+                      </button>
+                      {isPublicMetaDbSourceOpen ? (
+                        publicMetaDbStatus === 'connected' ? (
+                          filteredPublicMetaDbLists.length > 0 ? (
+                            <OverlayScrollArea className="source-group__content">
+                              <div className="wizard-grid wizard-grid--lists">
+                                {filteredPublicMetaDbLists.map((list) => renderMyListCard(list))}
+                              </div>
+                            </OverlayScrollArea>
+                          ) : myListsSearchNeedle ? null : (
+                            <OverlayScrollArea className="source-group__content">
+                              <div className="empty-inline">
+                                No PublicMetaDB lists available right now.
+                              </div>
+                            </OverlayScrollArea>
+                          )
+                        ) : (
+                          <OverlayScrollArea className="source-group__content">
+                            <div className="empty-inline">
+                              Add a PublicMetaDB API key to load your lists and watchlists.
+                            </div>
+                          </OverlayScrollArea>
+                        )
+                      ) : null}
+                    </section>
 
-                  <section className="panel-block panel-block--surface">
-                    <button
-                      className="source-group__toggle"
-                      onClick={() =>
-                        setExpandedSources((current) => ({
-                          ...current,
-                          stremio: !current.stremio,
-                        }))
-                      }
-                      type="button"
-                    >
-                      <span>Stremio Addons</span>
-                      <span>
-                        {stremioManifest?.lists.length
-                          ? getListCountText(stremioManifest.lists.length)
-                          : 'Not connected'}
-                      </span>
-                    </button>
-                    {expandedSources.stremio ? (
-                      stremioStatus === 'connected' && stremioManifest?.lists.length ? (
-                        <div className="wizard-grid wizard-grid--lists">
-                          {stremioManifest.lists.map((list) => renderListCard(list))}
+                    <section className="panel-block panel-block--surface source-group">
+                      <button
+                        className="source-group__toggle"
+                        onClick={() =>
+                          setExpandedSources((current) => ({
+                            ...current,
+                            stremio: !current.stremio,
+                          }))
+                        }
+                        type="button"
+                      >
+                        <div className="source-group__head">
+                          <p className="panel-heading__eyebrow">Stremio Addons</p>
+                          {stremioStatus === 'connected' && stremioManifest?.lists.length ? (
+                            <span className="source-group__count">
+                              {getCountLabel(stremioManifest.lists.length, 'list')}
+                            </span>
+                          ) : (
+                            <span className="source-group__status">Not connected</span>
+                          )}
                         </div>
-                      ) : (
-                        <div className="empty-inline">
-                          Add a Stremio manifest URL to pull its catalogues as selectable lists.
-                        </div>
-                      )
+                      </button>
+                      {isStremioSourceOpen ? (
+                        stremioStatus === 'connected' ? (
+                          filteredStremioLists.length > 0 ? (
+                            <OverlayScrollArea className="source-group__content">
+                              <div className="wizard-grid wizard-grid--lists">
+                                {filteredStremioLists.map((list) => renderMyListCard(list))}
+                              </div>
+                            </OverlayScrollArea>
+                          ) : myListsSearchNeedle ? null : (
+                            <OverlayScrollArea className="source-group__content">
+                              <div className="empty-inline">
+                                No Stremio catalogues available right now.
+                              </div>
+                            </OverlayScrollArea>
+                          )
+                        ) : (
+                          <OverlayScrollArea className="source-group__content">
+                            <div className="empty-inline">
+                              Add a Stremio manifest URL to pull its catalogues as selectable lists.
+                            </div>
+                          </OverlayScrollArea>
+                        )
+                      ) : null}
+                    </section>
+
+                    {myListsSearchNeedle && !hasAnyFilteredMyLists ? (
+                      <div className="empty-state">
+                        {`No lists match “${myListsSearchQuery.trim()}”.`}
+                      </div>
                     ) : null}
                   </section>
-                </>
               )}
             </section>
           ) : null}
@@ -1618,21 +1992,19 @@ function App() {
       {currentStep === 3 ? (
         editingCover ? (
           <section className="wizard-body">
-            <section className="editor-banner">
-              <div>
-                <p className="panel-heading__eyebrow">Edit Image</p>
-                <h2>{editingCover.fileName}</h2>
-              </div>
-              <button
-                className="action-button action-button--ghost action-button--inline"
-                onClick={() => setEditingCoverKey(null)}
-                type="button"
-              >
-                Back to previews
-              </button>
-            </section>
-
             <div className="workspace">
+              <section className="preview-panel">
+                <div className="preview-panel__meta">
+                  <div>
+                    <p className="panel-heading__eyebrow">Preview</p>
+                    <p className="preview-panel__subhead">
+                      {editingCover.list.sourceLabel} · {editingCover.list.name}
+                    </p>
+                  </div>
+                </div>
+                <div className="preview-canvas">{renderCoverFrame(editingCover, 'editor')}</div>
+              </section>
+
               <section className="control-panel">
                 <div className="control-panel__stack">
                   <div className="panel-grid">
@@ -1649,18 +2021,13 @@ function App() {
                           <button
                             aria-selected={editingCover.editor.aspectRatio === option.id}
                             className={
-                              editingCover.editor.aspectRatio === option.id
-                                ? 'is-active'
-                                : ''
+                              editingCover.editor.aspectRatio === option.id ? 'is-active' : ''
                             }
                             key={option.id}
                             onClick={() =>
-                              updateCover(editingCover.key, (current) => ({
+                              updateEditingEditor((current) => ({
                                 ...current,
-                                editor: {
-                                  ...current.editor,
-                                  aspectRatio: option.id,
-                                },
+                                aspectRatio: option.id,
                               }))
                             }
                             type="button"
@@ -1673,6 +2040,23 @@ function App() {
                           </button>
                         ))}
                       </div>
+                      <label className="field-label field-label--subfield" htmlFor="cover-title">
+                        Cover title
+                      </label>
+                      <input
+                        autoComplete="off"
+                        className="field-input field-input--compact"
+                        id="cover-title"
+                        name="cover_image_title"
+                        onChange={(event) =>
+                          updateEditingEditor((current) => ({
+                            ...current,
+                            title: event.target.value,
+                          }))
+                        }
+                        type="text"
+                        value={editingCover.editor.title}
+                      />
                     </div>
 
                     <div className="panel-block panel-block--surface panel-block--compact">
@@ -1691,19 +2075,15 @@ function App() {
                               ? 'is-active'
                               : ''
                           }
-                          disabled={!detectBrand(editingCover.editor.title)}
                           onClick={() =>
-                            updateCover(editingCover.key, (current) => ({
+                            updateEditingEditor((current) => ({
                               ...current,
-                              editor: {
-                                ...current.editor,
-                                displayMode: 'auto',
-                              },
+                              displayMode: 'auto',
                             }))
                           }
                           type="button"
                         >
-                          Auto
+                          Logo
                         </button>
                         <button
                           aria-selected={editingCover.editor.displayMode === 'text'}
@@ -1713,19 +2093,46 @@ function App() {
                               : ''
                           }
                           onClick={() =>
-                            updateCover(editingCover.key, (current) => ({
+                            updateEditingEditor((current) => ({
                               ...current,
-                              editor: {
-                                ...current.editor,
-                                displayMode: 'text',
-                              },
+                              displayMode: 'text',
                             }))
                           }
                           type="button"
                         >
-                          Custom
+                          Text
                         </button>
                       </div>
+                      <label className="field-label field-label--subfield" htmlFor="brand-logo">
+                        Logo
+                      </label>
+                      <select
+                        className="field-input field-select"
+                        id="brand-logo"
+                        onChange={(event) =>
+                          updateEditingEditor((current) => {
+                            const brandOverrideId = event.target.value || null
+                            const nextBrand = resolveBrand(
+                              current.title,
+                              brandOverrideId,
+                            )
+
+                            return {
+                              ...current,
+                              brandOverrideId,
+                              displayMode: nextBrand ? 'auto' : 'text',
+                            }
+                          })
+                        }
+                        value={editingCover.editor.brandOverrideId ?? ''}
+                      >
+                        <option value="">Auto-detect</option>
+                        {BRAND_PICKER_OPTIONS.map((brand) => (
+                          <option key={brand.id} value={brand.id}>
+                            {brand.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
@@ -1737,12 +2144,9 @@ function App() {
                       <select
                         className="field-input field-select"
                         onChange={(event) =>
-                          updateCover(editingCover.key, (current) => ({
+                          updateEditingEditor((current) => ({
                             ...current,
-                            editor: {
-                              ...current.editor,
-                              designFamilyId: event.target.value as DesignFamilyId,
-                            },
+                            designFamilyId: event.target.value as DesignFamilyId,
                           }))
                         }
                         value={editingCover.editor.designFamilyId}
@@ -1762,12 +2166,9 @@ function App() {
                       <select
                         className="field-input field-select"
                         onChange={(event) =>
-                          updateCover(editingCover.key, (current) => ({
+                          updateEditingEditor((current) => ({
                             ...current,
-                            editor: {
-                              ...current.editor,
-                              posterLayoutId: event.target.value as PosterLayoutId,
-                            },
+                            posterLayoutId: event.target.value as PosterLayoutId,
                           }))
                         }
                         value={editingCover.editor.posterLayoutId}
@@ -1781,7 +2182,7 @@ function App() {
                     </div>
                   </div>
 
-                  <div className="panel-grid">
+                  <div className="panel-grid panel-grid--editor-balance">
                     <div className="panel-block panel-block--surface panel-block--compact">
                       <div className="panel-heading panel-heading--solo panel-heading--tight">
                         <p className="panel-heading__eyebrow">Font</p>
@@ -1789,12 +2190,9 @@ function App() {
                       <select
                         className="field-input field-select"
                         onChange={(event) =>
-                          updateCover(editingCover.key, (current) => ({
+                          updateEditingEditor((current) => ({
                             ...current,
-                            editor: {
-                              ...current.editor,
-                              titleFontId: event.target.value as CoverFontId,
-                            },
+                            titleFontId: event.target.value as CoverFontId,
                           }))
                         }
                         value={editingCover.editor.titleFontId}
@@ -1809,12 +2207,9 @@ function App() {
                       <select
                         className="field-input field-select"
                         onChange={(event) =>
-                          updateCover(editingCover.key, (current) => ({
+                          updateEditingEditor((current) => ({
                             ...current,
-                            editor: {
-                              ...current.editor,
-                              titleSizeId: event.target.value as TitleSizeId,
-                            },
+                            titleSizeId: event.target.value as TitleSizeId,
                           }))
                         }
                         value={editingCover.editor.titleSizeId}
@@ -1831,7 +2226,7 @@ function App() {
                       <div className="panel-heading panel-heading--solo panel-heading--tight">
                         <p className="panel-heading__eyebrow">Background</p>
                       </div>
-                      <div className="field-color-row">
+                      <div className="field-color-row field-color-row--editor">
                         <input
                           aria-label="Background color"
                           className={`field-color-input ${
@@ -1841,13 +2236,10 @@ function App() {
                           }`}
                           onChange={(event) => {
                             const nextColor = normalizeHexColor(event.target.value)
-                            updateCover(editingCover.key, (current) => ({
+                            updateEditingEditor((current) => ({
                               ...current,
-                              editor: {
-                                ...current.editor,
-                                backgroundColor: nextColor,
-                                backgroundMode: 'custom',
-                              },
+                              backgroundColor: nextColor,
+                              backgroundMode: 'custom',
                             }))
                           }}
                           type="color"
@@ -1856,7 +2248,7 @@ function App() {
                             DEFAULT_BACKGROUND_PICKER
                           }
                         />
-                        {(['default', 'tint', 'transparent'] as BackgroundMode[]).map(
+                        {(['tint', 'default', 'transparent'] as BackgroundMode[]).map(
                           (mode) => (
                             <button
                               className={`field-color-reset ${
@@ -1866,73 +2258,49 @@ function App() {
                               }`}
                               key={mode}
                               onClick={() =>
-                                updateCover(editingCover.key, (current) => ({
+                                updateEditingEditor((current) => ({
                                   ...current,
-                                  editor: {
-                                    ...current.editor,
-                                    backgroundMode: mode,
-                                  },
+                                  backgroundMode: mode,
                                 }))
                               }
                               type="button"
                             >
-                              {mode === 'default'
-                                ? 'Default'
-                                : mode === 'tint'
-                                  ? 'Tint'
+                              {mode === 'tint'
+                                ? 'Tint'
+                                : mode === 'default'
+                                  ? 'Solid'
                                   : 'Transparent'}
                             </button>
                           ),
                         )}
                       </div>
-                      <p className="field-note field-note--compact">
-                        {buildPreviewModel(editingCover).backgroundHelpText}
-                      </p>
+                      <p className="field-label field-label--subfield">Mosaic</p>
+                      <button
+                        className="action-button action-button--ghost action-button--full action-button--field"
+                        onClick={() =>
+                          updateEditingEditor((current) => ({
+                            ...current,
+                            shuffleSeed: current.shuffleSeed + 1,
+                          }))
+                        }
+                        type="button"
+                      >
+                        Shuffle
+                      </button>
                     </div>
-                  </div>
-
-                  <div className="panel-block panel-block--surface panel-block--compact">
-                    <div className="panel-heading panel-heading--solo panel-heading--tight">
-                      <p className="panel-heading__eyebrow">Image title</p>
-                    </div>
-                    <input
-                      className="field-input field-input--compact"
-                      onChange={(event) =>
-                        updateCover(editingCover.key, (current) => ({
-                          ...current,
-                          editor: {
-                            ...current.editor,
-                            title: event.target.value,
-                          },
-                        }))
-                      }
-                      type="text"
-                      value={editingCover.editor.title}
-                    />
-                    <p className="field-note field-note--compact">
-                      This title appears on the image itself.
-                    </p>
                   </div>
 
                   <div className="panel-actions">
                     <button
                       className="action-button action-button--ghost"
-                      onClick={() =>
-                        updateCover(editingCover.key, (current) => ({
-                          ...current,
-                          editor: {
-                            ...current.editor,
-                            shuffleSeed: current.editor.shuffleSeed + 1,
-                          },
-                        }))
-                      }
+                      onClick={() => handleCancelEditingCover()}
                       type="button"
                     >
-                      Shuffle mosaic
+                      Back to previews
                     </button>
                     <button
                       className="action-button action-button--primary"
-                      onClick={() => setEditingCoverKey(null)}
+                      onClick={() => handleSaveEditingCover()}
                       type="button"
                     >
                       Save and return
@@ -1940,32 +2308,10 @@ function App() {
                   </div>
                 </div>
               </section>
-
-              <section className="preview-panel">
-                <div className="preview-panel__meta">
-                  <div>
-                    <p className="panel-heading__eyebrow">Preview</p>
-                    <p className="preview-panel__subhead">
-                      {editingCover.list.sourceLabel} · {editingCover.itemsStatus}
-                    </p>
-                  </div>
-                </div>
-                <div className="preview-canvas">{renderCoverFrame(editingCover, 'editor')}</div>
-              </section>
             </div>
           </section>
         ) : (
           <section className="wizard-body">
-            <section className="list-toolbar">
-              <div className="panel-heading panel-heading--solo">
-                <div>
-                  <p className="panel-heading__eyebrow">Step 3</p>
-                  <h2>Image Previews</h2>
-                </div>
-                <span className="panel-badge">{selectedCovers.length} covers</span>
-              </div>
-            </section>
-
             <div className="wizard-grid wizard-grid--covers">
               {selectedCovers.map((cover) => renderCoverCard(cover))}
             </div>

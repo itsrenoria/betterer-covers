@@ -58,10 +58,7 @@ const TRAKT_BASE_URL = 'https://api.trakt.tv'
 const PUBLICMETADB_BASE_URL = 'https://publicmetadb.com'
 const TRAKT_DEFAULT_USER =
   process.env.TRAKT_DEFAULT_USER ?? process.env.TRAKT_USER ?? 'snoak'
-const DEFAULT_TRAKT_CLIENT_ID =
-  '91bf2136d100d4fbb3e61b7551cc37b6cc464b0f166211ab747c894f08d6c743'
-const TRAKT_CLIENT_ID =
-  process.env.TRAKT_CLIENT_ID?.trim() || DEFAULT_TRAKT_CLIENT_ID
+const TRAKT_CLIENT_ID = process.env.TRAKT_CLIENT_ID?.trim() ?? ''
 const TRAKT_CLIENT_SECRET = process.env.TRAKT_CLIENT_SECRET?.trim() ?? ''
 const APP_ORIGIN = process.env.APP_ORIGIN?.trim().replace(/\/$/, '') ?? ''
 const TRAKT_CALLBACK_PATH = '/api/trakt/oauth/callback'
@@ -100,6 +97,18 @@ function normalizeString(value) {
 
 function normalizeQueryValue(value) {
   return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function normalizeAbsoluteUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    return null
+  }
+
+  try {
+    return new URL(value).toString()
+  } catch {
+    return null
+  }
 }
 
 function randomToken() {
@@ -179,10 +188,25 @@ function ensureTraktOAuthConfig() {
 
   if (!TRAKT_CLIENT_SECRET) {
     throw createHttpError(
-      'TRAKT_CLIENT_SECRET is not configured on the server.',
+      'TRAKT_CLIENT_SECRET is not configured on the server. Add it to .env.local and restart the app.',
       500,
     )
   }
+}
+
+function buildTraktAppReturnUrl(returnTo, params = {}) {
+  const url = new URL(returnTo)
+
+  url.searchParams.delete('trakt')
+  url.searchParams.delete('trakt_message')
+
+  for (const [key, value] of Object.entries(params)) {
+    if (value) {
+      url.searchParams.set(key, value)
+    }
+  }
+
+  return url.toString()
 }
 
 function traktHeaders(accessToken) {
@@ -453,6 +477,7 @@ function buildSourceList({
   description,
   id,
   itemCount,
+  likeCount = 0,
   name,
   note = null,
   ownerName = null,
@@ -465,6 +490,7 @@ function buildSourceList({
     description,
     id,
     itemCount,
+    likeCount,
     name,
     note,
     ownerName,
@@ -482,6 +508,7 @@ function normalizePublicTraktList(list, userId) {
     description: normalizeString(list?.description),
     id: `discover:${userId}:${slug}`,
     itemCount: Number(list?.item_count ?? 0),
+    likeCount: Number(list?.likes ?? list?.like_count ?? 0),
     name: normalizeString(list?.name) ?? 'Untitled list',
     ownerName: userId,
     sourceKind: 'trakt-public',
@@ -509,6 +536,7 @@ function normalizeAuthedTraktList(list, kind, fallbackOwner) {
     description: normalizeString(actualList?.description),
     id: prefix,
     itemCount: Number(actualList?.item_count ?? 0),
+    likeCount: Number(actualList?.likes ?? actualList?.like_count ?? 0),
     name: normalizeString(actualList?.name) ?? 'Untitled list',
     note,
     ownerName,
@@ -1126,10 +1154,15 @@ app.get('/api/trakt/oauth/url', (request, response) => {
 
     const state = randomToken()
     const redirectUri = `${getBaseUrl(request)}${TRAKT_CALLBACK_PATH}`
+    const fallbackReturnTo = APP_ORIGIN || getBaseUrl(request)
+    const returnTo =
+      normalizeAbsoluteUrl(normalizeQueryValue(request.query.returnTo)) ??
+      fallbackReturnTo
 
     traktOAuthStates.set(state, {
       createdAt: Date.now(),
       redirectUri,
+      returnTo,
     })
 
     response.json({
@@ -1189,23 +1222,26 @@ app.get('/api/trakt/oauth/callback', async (request, response) => {
     appendCookie(response, TRAKT_SESSION_COOKIE, sessionId, {
       maxAge: 60 * 60 * 24 * 30,
     })
-    response.send(
-      renderTraktCallbackPage(
-        true,
-        user.username
-          ? `Connected as @${user.username}. You can close this window.`
-          : 'Trakt connected. You can close this window.',
-      ),
+    response.redirect(
+      302,
+      buildTraktAppReturnUrl(stateEntry.returnTo, {
+        trakt: 'connected',
+        trakt_message: user.username
+          ? `Connected as @${user.username}.`
+          : 'Trakt connected.',
+      }),
     )
   } catch (error) {
-    response
-      .status(getErrorStatus(error, 502))
-      .send(
-        renderTraktCallbackPage(
-          false,
-          getErrorMessage(error, 'Trakt sign-in could not be completed.'),
+    response.redirect(
+      302,
+      buildTraktAppReturnUrl(stateEntry.returnTo, {
+        trakt: 'error',
+        trakt_message: getErrorMessage(
+          error,
+          'Trakt sign-in could not be completed.',
         ),
-      )
+      }),
+    )
   }
 })
 

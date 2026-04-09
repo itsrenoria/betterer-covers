@@ -70,8 +70,8 @@ const ASPECT_RATIOS: Record<AspectRatioId, AspectRatioConfig> = {
       '--copy-content-align': 'flex-start',
       '--copy-width': '72%',
       '--brand-copy-width': '90%',
-      '--title-size': 'clamp(3.1rem, 7vw, 6.6rem)',
-      '--title-compact-size': 'clamp(2.45rem, 5.6vw, 4.95rem)',
+      '--title-size': 'clamp(2rem, 10.7cqw, 6.6rem)',
+      '--title-compact-size': 'clamp(1.75rem, 8cqw, 4.95rem)',
       '--title-max-width': '82%',
       '--tint-fade-background':
         'linear-gradient(90deg, transparent 54%, var(--stage-tint-line, var(--accent-line)) 72%, transparent 88%)',
@@ -109,8 +109,8 @@ const ASPECT_RATIOS: Record<AspectRatioId, AspectRatioConfig> = {
       '--copy-content-align': 'flex-start',
       '--copy-width': '88%',
       '--brand-copy-width': '92%',
-      '--title-size': 'clamp(4.15rem, 11.9vw, 6.75rem)',
-      '--title-compact-size': 'clamp(3rem, 8.75vw, 5.15rem)',
+      '--title-size': 'clamp(2.2rem, 19.4cqw, 6.75rem)',
+      '--title-compact-size': 'clamp(1.95rem, 14.8cqw, 5.15rem)',
       '--title-max-width': '94%',
       '--tint-fade-background':
         'linear-gradient(90deg, transparent 63%, var(--stage-tint-line, var(--accent-line)) 79%, transparent 92%)',
@@ -148,8 +148,8 @@ const ASPECT_RATIOS: Record<AspectRatioId, AspectRatioConfig> = {
       '--copy-content-align': 'flex-start',
       '--copy-width': '82%',
       '--brand-copy-width': '94%',
-      '--title-size': 'clamp(4.7rem, 13.4vw, 7.4rem)',
-      '--title-compact-size': 'clamp(3.5rem, 10vw, 5.7rem)',
+      '--title-size': 'clamp(2.4rem, 21.3cqw, 7.4rem)',
+      '--title-compact-size': 'clamp(2.05rem, 16.4cqw, 5.7rem)',
       '--title-max-width': '88%',
       '--tint-fade-background':
         'linear-gradient(90deg, transparent 56%, var(--stage-tint-line, var(--accent-line)) 74%, transparent 88%)',

@@ -1,3 +1,24 @@
+# betterer-covers
+
+## Local temp-directory workaround
+
+This project includes a helper for machines where browser tooling has trouble with the default macOS temp directory.
+
+Run any browser-based check through:
+
+```bash
+npm run with-local-tmp -- <command>
+```
+
+Examples:
+
+```bash
+npm run with-local-tmp -- npx playwright test
+npm run with-local-tmp -- npx playwright screenshot http://127.0.0.1:5173 output/sanity.png
+```
+
+The helper creates a repo-local `.tmp/` folder and exports `TMPDIR`, `TEMP`, and `TMP` so tools use that path instead of `/var/folders/...`.
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
