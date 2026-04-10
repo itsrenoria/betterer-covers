@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { toPng } from 'html-to-image'
+import { toBlob } from 'html-to-image'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 
@@ -17,6 +17,8 @@ import {
   fetchTraktAccount,
   fetchTraktConnectUrl,
   fetchTraktContext,
+  publishFusionExport,
+  uploadFusionImage,
   verifyPublicMetaDb,
   verifyStremioAddon,
 } from './lib/api'
@@ -44,6 +46,8 @@ import { buildPosterDeck } from './lib/posters'
 import type {
   ConnectionStatus,
   CoverMediaItem,
+  FusionExportPayloadItem,
+  FusionImageAspect,
   SourceListSummary,
   StremioManifestSummary,
   TraktAccount,
@@ -186,6 +190,7 @@ type BackgroundMode = 'default' | 'custom' | 'transparent' | 'tint'
 type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 type WizardStep = 1 | 2 | 3 | 4
 type PreviewVariant = 'compact' | 'editor' | 'export'
+type Step4ExportMode = 'download' | 'fusion'
 
 type CoverEditorState = {
   aspectRatio: AspectRatioId
@@ -229,6 +234,12 @@ type CoverPreviewModel = {
   usesAlphaBackground: boolean
 }
 
+type FusionExportResult = {
+  generatedAt: number
+  imageUrlsByKey: Record<string, string>
+  jsonUrl: string
+}
+
 const STEP_DETAILS: Record<
   WizardStep,
   {
@@ -250,7 +261,7 @@ const STEP_DETAILS: Record<
   },
   4: {
     eyebrow: 'Final Images',
-    title: 'Download your final set',
+    title: '',
   },
 }
 
@@ -482,6 +493,22 @@ function sanitizeDownloadName(value: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'cover'
+}
+
+function getFusionImageAspect(aspectRatio: AspectRatioId): FusionImageAspect {
+  if (aspectRatio === 'landscape') {
+    return 'wide'
+  }
+
+  if (aspectRatio === 'square') {
+    return 'square'
+  }
+
+  return 'poster'
+}
+
+function getCoverDisplayTitle(cover: SelectedCoverState) {
+  return cover.editor.title.trim() || cover.list.name || DEFAULT_TITLE
 }
 
 function buildPreviewModel(
@@ -824,6 +851,14 @@ function App() {
   const [posterAssetVersion, setPosterAssetVersion] = useState(0)
   const [editingEditorDraft, setEditingEditorDraft] =
     useState<CoverEditorState | null>(null)
+  const [step4ExportMode, setStep4ExportMode] =
+    useState<Step4ExportMode>('fusion')
+  const [fusionCollectionTitle, setFusionCollectionTitle] =
+    useState('Fusion Collection')
+  const [fusionExportProgress, setFusionExportProgress] =
+    useState<string | null>(null)
+  const [fusionExportResult, setFusionExportResult] =
+    useState<FusionExportResult | null>(null)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
 
   const selectedCovers = selectedListKeys
@@ -881,6 +916,23 @@ function App() {
   const isTraktConnected = traktStatus === 'connected' && traktAccount.connected
   const isPublicMetaDbConnected = publicMetaDbStatus === 'connected'
   const isStremioConnected = stremioStatus === 'connected'
+  const fusionUnsupportedCover = selectedCovers.find(
+    (cover) => cover.list.sourceKind === 'publicmetadb',
+  )
+  const fusionMissingMetadataCover = selectedCovers.find(
+    (cover) =>
+      cover.list.sourceKind !== 'publicmetadb' &&
+      (!cover.list.fusionDataSources || cover.list.fusionDataSources.length === 0),
+  )
+  const fusionBlockingMessage = fusionUnsupportedCover
+    ? 'PublicMetaDB lists are not supported for Fusion URL exports yet.'
+    : fusionMissingMetadataCover
+      ? `Fusion metadata is missing for ${fusionMissingMetadataCover.fileName}.`
+      : null
+  const isGeneratingFusion = fusionExportProgress !== null
+  const fusionReadyCoverCount = selectedCovers.filter(
+    (cover) => cover.itemsStatus === 'ready' && coverPreviewReadyByKey[cover.key],
+  ).length
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1371,6 +1423,7 @@ function App() {
 
     setEditingEditorDraft(null)
     setEditingCoverKey(null)
+    setFusionExportResult(null)
   }
 
   function handleToggleList(list: SourceListSummary) {
@@ -1398,6 +1451,7 @@ function App() {
           }
         : createCoverState(list),
     }))
+    setFusionExportResult(null)
   }
 
   async function handleStartTraktConnect() {
@@ -1476,7 +1530,16 @@ function App() {
     }
   }
 
-  async function handleDownloadCover(cover: SelectedCoverState) {
+  async function handleCopyText(text: string, successMessage: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setFlashMessage(successMessage)
+    } catch {
+      setErrorMessage('Clipboard access is not available in this browser.')
+    }
+  }
+
+  async function renderCoverBlob(cover: SelectedCoverState) {
     let disposeDetachedPreview: null | (() => void) = null
     const posterSources = buildPosterDeck(
       cover.items,
@@ -1485,9 +1548,6 @@ function App() {
     )
       .map((poster) => poster.src)
       .filter((src): src is string => Boolean(src))
-
-    setDownloadingKey(cover.key)
-    setErrorMessage(null)
 
     try {
       await ensurePosterAssets(posterSources)
@@ -1498,7 +1558,7 @@ function App() {
       )
       disposeDetachedPreview = detachedPreview.dispose
 
-      const dataUrl = await toPng(detachedPreview.node, {
+      const blob = await toBlob(detachedPreview.node, {
         canvasHeight: preview.preset.exportHeight,
         canvasWidth: preview.preset.exportWidth,
         imagePlaceholder: TRANSPARENT_PIXEL,
@@ -1507,10 +1567,30 @@ function App() {
         pixelRatio: 1,
       })
 
+      if (!blob) {
+        throw new Error('Export failed while rendering the cover.')
+      }
+
+      return blob
+    } finally {
+      disposeDetachedPreview?.()
+    }
+  }
+
+  async function handleDownloadCover(cover: SelectedCoverState) {
+    setDownloadingKey(cover.key)
+    setErrorMessage(null)
+
+    try {
+      const blob = await renderCoverBlob(cover)
+      const objectUrl = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.download = `${sanitizeDownloadName(cover.fileName)}-${cover.editor.aspectRatio}.png`
-      link.href = dataUrl
+      link.href = objectUrl
       link.click()
+      window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl)
+      }, 0)
     } catch (error) {
       setErrorMessage(
         error instanceof Error
@@ -1518,32 +1598,82 @@ function App() {
           : 'Export failed while rendering the cover.',
       )
     } finally {
-      disposeDetachedPreview?.()
       setDownloadingKey(null)
     }
   }
 
-  async function handleCopyFusionPlaceholder(cover: SelectedCoverState) {
-    try {
-      await navigator.clipboard.writeText(
-        `Fusion URL placeholder for ${cover.fileName}`,
-      )
-      setFlashMessage('Fusion URL placeholder copied.')
-    } catch {
-      setErrorMessage('Clipboard access is not available in this browser.')
+  async function handleGenerateFusionCollection() {
+    if (
+      selectedCovers.length === 0 ||
+      fusionReadyCoverCount !== selectedCovers.length ||
+      fusionBlockingMessage
+    ) {
+      return
     }
-  }
 
-  async function handleCopyFusionCollectionPlaceholder() {
-    const placeholder = `Fusion collection placeholder for ${selectedCovers
-      .map((cover) => cover.fileName)
-      .join(', ')}`
+    const exportId = window.crypto.randomUUID().toLowerCase()
+    const imageUrlsByKey: Record<string, string> = {}
+    const items: FusionExportPayloadItem[] = []
+
+    setErrorMessage(null)
+    setFlashMessage(null)
+    setFusionExportResult(null)
 
     try {
-      await navigator.clipboard.writeText(placeholder)
-      setFlashMessage('Fusion collection placeholder copied.')
-    } catch {
-      setErrorMessage('Clipboard access is not available in this browser.')
+      for (const [index, cover] of selectedCovers.entries()) {
+        const displayTitle = getCoverDisplayTitle(cover)
+        const fileStem = `${String(index + 1).padStart(2, '0')}-${sanitizeDownloadName(
+          `${cover.fileName}-${cover.editor.aspectRatio}`,
+        )}`
+
+        setFusionExportProgress(
+          `Rendering ${index + 1} of ${selectedCovers.length} for upload…`,
+        )
+        const blob = await renderCoverBlob(cover)
+
+        setFusionExportProgress(
+          `Uploading ${index + 1} of ${selectedCovers.length} to Cloudflare R2…`,
+        )
+        const imageAsset = await uploadFusionImage({
+          blob,
+          exportId,
+          filename: `${fileStem}.png`,
+        })
+
+        if (!cover.list.fusionDataSources?.length) {
+          throw new Error(`${cover.fileName} is missing Fusion source metadata.`)
+        }
+
+        imageUrlsByKey[cover.key] = imageAsset.url
+        items.push({
+          dataSources: cover.list.fusionDataSources,
+          imageAspect: getFusionImageAspect(cover.editor.aspectRatio),
+          imageUrl: imageAsset.url,
+          title: displayTitle,
+        })
+      }
+
+      setFusionExportProgress('Publishing Fusion JSON…')
+      const collectionAsset = await publishFusionExport(
+        exportId,
+        fusionCollectionTitle.trim() || 'Fusion Collection',
+        items,
+      )
+
+      setFusionExportResult({
+        generatedAt: Date.now(),
+        imageUrlsByKey,
+        jsonUrl: collectionAsset.url,
+      })
+      setFlashMessage('Fusion URL generated.')
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : 'Could not generate the Fusion export.',
+      )
+    } finally {
+      setFusionExportProgress(null)
     }
   }
 
@@ -2603,33 +2733,113 @@ function App() {
 
       {currentStep === 4 ? (
         <section className="wizard-body">
-          <section className="list-toolbar">
-            <div className="panel-heading panel-heading--solo">
-              <div>
-                <p className="panel-heading__eyebrow">Step 4</p>
-                <h2>Final Images</h2>
-              </div>
-            </div>
-          </section>
-
           <section className="panel-block panel-block--surface fusion-callout">
-            <div>
-              <p className="panel-heading__eyebrow">Fusion Collections URL</p>
-              <h3>Placeholder</h3>
-              <p className="fusion-callout__copy">
-                Paste this once the final Fusion generator is connected. For now it copies a temporary placeholder string for the selected cover set.
-              </p>
-              <code className="fusion-callout__code">
-                fusion-placeholder://{selectedCovers.length}-covers
-              </code>
+            <div className="fusion-callout__body">
+              <div>
+                <p className="panel-heading__eyebrow">Step 4 Export</p>
+                <h3>
+                  {step4ExportMode === 'fusion'
+                    ? 'Fusion URL master'
+                    : 'Download PNGs'}
+                </h3>
+                <p className="fusion-callout__copy">
+                  {step4ExportMode === 'fusion'
+                    ? 'Render the current covers exactly as shown, upload each image to Cloudflare R2, then publish a Fusion JSON config URL you can paste into the Fusion app.'
+                    : 'Save each final PNG locally. Switch back to Fusion URL master whenever you want to publish the same covers to Cloudflare R2 instead.'}
+                </p>
+              </div>
+
+              <div className="segmented-control fusion-callout__modes">
+                <button
+                  className={step4ExportMode === 'fusion' ? 'is-active' : ''}
+                  disabled={isGeneratingFusion}
+                  onClick={() => setStep4ExportMode('fusion')}
+                  type="button"
+                >
+                  Fusion URL master
+                </button>
+                <button
+                  className={step4ExportMode === 'download' ? 'is-active' : ''}
+                  disabled={isGeneratingFusion}
+                  onClick={() => setStep4ExportMode('download')}
+                  type="button"
+                >
+                  PNG downloads
+                </button>
+              </div>
+
+              {step4ExportMode === 'fusion' ? (
+                <div className="fusion-callout__controls">
+                  <label className="field-label" htmlFor="fusion-collection-title">
+                    Collection title
+                  </label>
+                  <input
+                    className="field-input field-input--compact"
+                    id="fusion-collection-title"
+                    onChange={(event) => setFusionCollectionTitle(event.target.value)}
+                    placeholder="Fusion Collection"
+                    type="text"
+                    value={fusionCollectionTitle}
+                  />
+                  <p
+                    className={`field-note ${
+                      fusionBlockingMessage ? 'field-note--error' : ''
+                    }`}
+                  >
+                    {fusionBlockingMessage ??
+                      (fusionExportResult
+                        ? 'Generate again after any title or design changes so the published config stays in sync.'
+                        : 'The collection title becomes the top-level widget title in the exported Fusion JSON.')}
+                  </p>
+                  <code className="fusion-callout__code">
+                    {fusionExportResult?.jsonUrl ??
+                      'Generate to publish a copyable Fusion config URL.'}
+                  </code>
+                  {isGeneratingFusion ? (
+                    <p className="field-note">{fusionExportProgress}</p>
+                  ) : fusionExportResult ? (
+                    <p className="field-note">
+                      JSON and images are live in R2 and ready to paste into Fusion.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
-            <button
-              className="action-button action-button--ghost action-button--inline"
-              onClick={() => void handleCopyFusionCollectionPlaceholder()}
-              type="button"
-            >
-              Copy
-            </button>
+
+            <div className="fusion-callout__actions">
+              {step4ExportMode === 'fusion' ? (
+                <>
+                  <button
+                    className="action-button action-button--primary action-button--inline"
+                    disabled={
+                      isGeneratingFusion ||
+                      selectedCovers.length === 0 ||
+                      fusionReadyCoverCount !== selectedCovers.length ||
+                      Boolean(fusionBlockingMessage)
+                    }
+                    onClick={() => void handleGenerateFusionCollection()}
+                    type="button"
+                  >
+                    {isGeneratingFusion ? 'Generating…' : 'Generate Fusion URL'}
+                  </button>
+                  <button
+                    className="action-button action-button--ghost action-button--inline"
+                    disabled={!fusionExportResult?.jsonUrl}
+                    onClick={() =>
+                      fusionExportResult
+                        ? void handleCopyText(
+                            fusionExportResult.jsonUrl,
+                            'Fusion URL copied.',
+                          )
+                        : undefined
+                    }
+                    type="button"
+                  >
+                    Copy URL
+                  </button>
+                </>
+              ) : null}
+            </div>
           </section>
 
           <div className="wizard-grid wizard-grid--covers">
@@ -2645,31 +2855,50 @@ function App() {
 
                 <div className="cover-card__preview">{renderCoverFrame(cover, 'export')}</div>
 
-                <p className="field-note field-note--compact">
-                  {cover.editor.title || cover.list.name}
-                </p>
+                <p className="field-note field-note--compact">{getCoverDisplayTitle(cover)}</p>
 
-                <div className="panel-actions">
-                  <button
-                    className="action-button action-button--primary"
-                    disabled={
-                      cover.itemsStatus !== 'ready' ||
-                      !coverPreviewReadyByKey[cover.key] ||
-                      downloadingKey === cover.key
-                    }
-                    onClick={() => void handleDownloadCover(cover)}
-                    type="button"
-                  >
-                    {downloadingKey === cover.key ? 'Rendering PNG…' : 'Download PNG'}
-                  </button>
-                  <button
-                    className="action-button action-button--ghost"
-                    onClick={() => void handleCopyFusionPlaceholder(cover)}
-                    type="button"
-                  >
-                    Copy Fusion URL
-                  </button>
-                </div>
+                {step4ExportMode === 'download' ? (
+                  <div className="panel-actions">
+                    <button
+                      className="action-button action-button--primary"
+                      disabled={
+                        cover.itemsStatus !== 'ready' ||
+                        !coverPreviewReadyByKey[cover.key] ||
+                        downloadingKey === cover.key
+                      }
+                      onClick={() => void handleDownloadCover(cover)}
+                      type="button"
+                    >
+                      {downloadingKey === cover.key
+                        ? 'Rendering PNG…'
+                        : 'Download PNG'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="fusion-card__meta">
+                    <p className="field-note field-note--single-line">
+                      {fusionExportResult?.imageUrlsByKey[cover.key] ??
+                        'This cover will be uploaded to Cloudflare R2 when you generate the Fusion URL.'}
+                    </p>
+                    <div className="panel-actions">
+                      <button
+                        className="action-button action-button--ghost"
+                        disabled={!fusionExportResult?.imageUrlsByKey[cover.key]}
+                        onClick={() =>
+                          fusionExportResult?.imageUrlsByKey[cover.key]
+                            ? void handleCopyText(
+                                fusionExportResult.imageUrlsByKey[cover.key],
+                                'Image URL copied.',
+                              )
+                            : undefined
+                        }
+                        type="button"
+                      >
+                        Copy image URL
+                      </button>
+                    </div>
+                  </div>
+                )}
               </article>
             ))}
           </div>

@@ -1,5 +1,7 @@
 import type {
   CoverMediaItem,
+  FusionAssetUpload,
+  FusionExportPayloadItem,
   SourceListSummary,
   StremioManifestSummary,
   TraktAccount,
@@ -10,6 +12,21 @@ type JsonRequestOptions = {
   body?: unknown
   method?: 'GET' | 'POST'
   signal?: AbortSignal
+}
+
+async function extractErrorMessage(response: Response) {
+  let message = `Request failed: ${response.status} ${response.statusText}`
+
+  try {
+    const payload = (await response.json()) as { message?: string }
+    if (payload?.message) {
+      message = payload.message
+    }
+  } catch {
+    // Ignore JSON parsing failures and fall back to the status text.
+  }
+
+  return message
 }
 
 async function fetchJson<T>(
@@ -25,18 +42,7 @@ async function fetchJson<T>(
   })
 
   if (!response.ok) {
-    let message = `Request failed: ${response.status} ${response.statusText}`
-
-    try {
-      const payload = (await response.json()) as { message?: string }
-      if (payload?.message) {
-        message = payload.message
-      }
-    } catch {
-      // Ignore JSON parsing failures and fall back to the status text.
-    }
-
-    throw new Error(message)
+    throw new Error(await extractErrorMessage(response))
   }
 
   return (await response.json()) as T
@@ -119,6 +125,49 @@ export function verifyStremioAddon(manifestUrl: string) {
 export function fetchStremioItems(manifestUrl: string, listId: string) {
   return fetchJson<CoverMediaItem[]>('/api/stremio/items', {
     body: { listId, manifestUrl },
+    method: 'POST',
+  })
+}
+
+export async function uploadFusionImage({
+  blob,
+  exportId,
+  filename,
+}: {
+  blob: Blob
+  exportId: string
+  filename: string
+}) {
+  const searchParams = new URLSearchParams({
+    exportId,
+    filename,
+  })
+  const response = await fetch(`/api/fusion/upload-image?${searchParams.toString()}`, {
+    body: blob,
+    headers: {
+      'Content-Type': blob.type || 'image/png',
+    },
+    method: 'POST',
+  })
+
+  if (!response.ok) {
+    throw new Error(await extractErrorMessage(response))
+  }
+
+  return (await response.json()) as FusionAssetUpload
+}
+
+export function publishFusionExport(
+  exportId: string,
+  title: string,
+  items: FusionExportPayloadItem[],
+) {
+  return fetchJson<FusionAssetUpload>('/api/fusion/export', {
+    body: {
+      exportId,
+      items,
+      title,
+    },
     method: 'POST',
   })
 }

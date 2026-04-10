@@ -2,6 +2,45 @@ export type SourceKind = 'trakt-public' | 'trakt' | 'publicmetadb' | 'stremio'
 
 export type ConnectionStatus = 'idle' | 'verifying' | 'connected' | 'error'
 
+export type FusionImageAspect = 'wide' | 'poster' | 'square'
+
+export type TraktFusionDataSource = {
+  kind: 'traktList'
+  payload: {
+    listName: string
+    listSlug: string
+    traktId: number
+    username: string
+  }
+}
+
+export type StremioFusionDataSource = {
+  kind: 'addonCatalog'
+  payload: {
+    addonId: string
+    catalogId: string
+    catalogType: string
+    extraName?: string
+    extraValue?: string
+  }
+}
+
+export type FusionDataSource =
+  | TraktFusionDataSource
+  | StremioFusionDataSource
+
+export type FusionExportPayloadItem = {
+  dataSources: FusionDataSource[]
+  imageAspect: FusionImageAspect
+  imageUrl: string
+  title: string
+}
+
+export type FusionAssetUpload = {
+  key: string
+  url: string
+}
+
 export type CoverMediaImages = Partial<{
   poster: string[]
   fanart: string[]
@@ -36,6 +75,7 @@ export type SourceListSummary = {
   ownerName: string | null
   updatedAt: string | null
   note: string | null
+  fusionDataSources?: FusionDataSource[]
 }
 
 export type TraktContext = {

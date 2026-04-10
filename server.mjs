@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import express from 'express'
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -61,12 +62,22 @@ const TRAKT_DEFAULT_USER =
 const TRAKT_CLIENT_ID = process.env.TRAKT_CLIENT_ID?.trim() ?? ''
 const TRAKT_CLIENT_SECRET = process.env.TRAKT_CLIENT_SECRET?.trim() ?? ''
 const APP_ORIGIN = process.env.APP_ORIGIN?.trim().replace(/\/$/, '') ?? ''
+const R2_ACCOUNT_ID = process.env.CF_R2_ACCOUNT_ID?.trim() ?? ''
+const R2_ENDPOINT =
+  process.env.CF_R2_ENDPOINT?.trim().replace(/\/+$/, '') ?? ''
+const R2_ACCESS_KEY_ID = process.env.CF_R2_ACCESS_KEY_ID?.trim() ?? ''
+const R2_SECRET_ACCESS_KEY = process.env.CF_R2_SECRET_ACCESS_KEY?.trim() ?? ''
+const R2_BUCKET_NAME = process.env.CF_R2_BUCKET_NAME?.trim() ?? ''
+const R2_PUBLIC_BASE_URL =
+  process.env.CF_R2_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '') ?? ''
+const R2_REGION = process.env.CF_R2_REGION?.trim() || 'auto'
 const TRAKT_CALLBACK_PATH = '/api/trakt/oauth/callback'
 const TRAKT_SESSION_COOKIE = 'betterer_trakt_session'
 const execFileAsync = promisify(execFile)
 
 const traktOAuthStates = new Map()
 const traktSessions = new Map()
+let r2Client = null
 
 function createHttpError(message, status = 500) {
   const error = new Error(message)
@@ -99,6 +110,15 @@ function normalizeQueryValue(value) {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
+function normalizeUuidLikeValue(value) {
+  if (typeof value !== 'string') {
+    return null
+  }
+
+  const normalized = value.trim().toLowerCase()
+  return /^[a-z0-9_-]{6,80}$/.test(normalized) ? normalized : null
+}
+
 function normalizeAbsoluteUrl(value) {
   if (typeof value !== 'string' || !value.trim()) {
     return null
@@ -113,6 +133,10 @@ function normalizeAbsoluteUrl(value) {
 
 function randomToken() {
   return crypto.randomBytes(24).toString('hex')
+}
+
+function randomFusionId() {
+  return crypto.randomUUID().toUpperCase()
 }
 
 function getBaseUrl(request) {
@@ -191,6 +215,93 @@ function ensureTraktOAuthConfig() {
       'TRAKT_CLIENT_SECRET is not configured on the server. Add it to .env.local and restart the app.',
       500,
     )
+  }
+}
+
+function ensureR2Config() {
+  if (
+    (!R2_ACCOUNT_ID && !R2_ENDPOINT) ||
+    !R2_ACCESS_KEY_ID ||
+    !R2_SECRET_ACCESS_KEY ||
+    !R2_BUCKET_NAME ||
+    !R2_PUBLIC_BASE_URL
+  ) {
+    throw createHttpError(
+      'Cloudflare R2 is not configured on the server. Add the R2 environment variables and restart the app.',
+      500,
+    )
+  }
+}
+
+function getR2Client() {
+  ensureR2Config()
+
+  if (!r2Client) {
+    r2Client = new S3Client({
+      credentials: {
+        accessKeyId: R2_ACCESS_KEY_ID,
+        secretAccessKey: R2_SECRET_ACCESS_KEY,
+      },
+      endpoint:
+        R2_ENDPOINT || `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      region: R2_REGION,
+    })
+  }
+
+  return r2Client
+}
+
+function buildPublicAssetUrl(key) {
+  ensureR2Config()
+  return new URL(key.replace(/^\/+/, ''), `${R2_PUBLIC_BASE_URL}/`).toString()
+}
+
+function sanitizeObjectKeySegment(value, fallback = 'asset') {
+  const normalized =
+    typeof value === 'string'
+      ? value
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+      : ''
+
+  return normalized || fallback
+}
+
+function getImageExtension(contentType) {
+  if (contentType === 'image/jpeg') {
+    return 'jpg'
+  }
+
+  if (contentType === 'image/webp') {
+    return 'webp'
+  }
+
+  return 'png'
+}
+
+async function uploadR2Object({
+  body,
+  cacheControl,
+  contentType,
+  key,
+}) {
+  const client = getR2Client()
+
+  await client.send(
+    new PutObjectCommand({
+      Body: body,
+      Bucket: R2_BUCKET_NAME,
+      CacheControl: cacheControl,
+      ContentType: contentType,
+      Key: key,
+    }),
+  )
+
+  return {
+    key,
+    url: buildPublicAssetUrl(key),
   }
 }
 
@@ -475,6 +586,7 @@ async function fetchAuthedTraktLists(sessionId) {
 function buildSourceList({
   collectionKind,
   description,
+  fusionDataSources = undefined,
   id,
   itemCount,
   likeCount = 0,
@@ -488,6 +600,7 @@ function buildSourceList({
   return {
     collectionKind,
     description,
+    fusionDataSources,
     id,
     itemCount,
     likeCount,
@@ -500,12 +613,41 @@ function buildSourceList({
   }
 }
 
+function buildTraktFusionDataSources(list, fallbackOwner) {
+  const actualList = list?.list ?? list
+  const listName = normalizeString(actualList?.name)
+  const listSlug = normalizeString(actualList?.ids?.slug)
+  const traktId = Number(actualList?.ids?.trakt)
+  const username =
+    normalizeString(actualList?.user?.ids?.slug) ??
+    normalizeString(actualList?.user?.username) ??
+    normalizeString(actualList?.user?.name) ??
+    fallbackOwner
+
+  if (!listName || !listSlug || !Number.isFinite(traktId) || !username) {
+    return undefined
+  }
+
+  return [
+    {
+      kind: 'traktList',
+      payload: {
+        listName,
+        listSlug,
+        traktId,
+        username,
+      },
+    },
+  ]
+}
+
 function normalizePublicTraktList(list, userId) {
   const slug = normalizeString(list?.ids?.slug) ?? String(list?.ids?.trakt ?? randomToken())
 
   return buildSourceList({
     collectionKind: 'discover',
     description: normalizeString(list?.description),
+    fusionDataSources: buildTraktFusionDataSources(list, userId),
     id: `discover:${userId}:${slug}`,
     itemCount: Number(list?.item_count ?? 0),
     likeCount: Number(list?.likes ?? list?.like_count ?? 0),
@@ -534,6 +676,7 @@ function normalizeAuthedTraktList(list, kind, fallbackOwner) {
   return buildSourceList({
     collectionKind,
     description: normalizeString(actualList?.description),
+    fusionDataSources: buildTraktFusionDataSources(actualList, ownerName),
     id: prefix,
     itemCount: Number(actualList?.item_count ?? 0),
     likeCount: Number(actualList?.likes ?? actualList?.like_count ?? 0),
@@ -916,6 +1059,34 @@ function decodeOpaqueId(value) {
   }
 }
 
+function buildStremioFusionDataSources(reference) {
+  const addonId = normalizeManifestUrl(reference?.manifestUrl)
+  const catalogId = normalizeString(reference?.catalogId)
+  const catalogType = normalizeString(reference?.catalogType)
+
+  if (!addonId || !catalogId || !catalogType) {
+    return undefined
+  }
+
+  return [
+    {
+      kind: 'addonCatalog',
+      payload: {
+        addonId,
+        catalogId,
+        catalogType,
+        ...(normalizeString(reference?.extraName) &&
+        normalizeString(reference?.extraValue)
+          ? {
+              extraName: normalizeString(reference.extraName),
+              extraValue: normalizeString(reference.extraValue),
+            }
+          : {}),
+      },
+    },
+  ]
+}
+
 function buildStremioListEntries(manifest, manifestUrl) {
   const lists = []
   const manifestName = normalizeString(manifest?.name) ?? 'Stremio Addon'
@@ -945,6 +1116,11 @@ function buildStremioListEntries(manifest, manifestUrl) {
         buildSourceList({
           collectionKind: 'catalog',
           description: normalizeString(manifest?.description),
+          fusionDataSources: buildStremioFusionDataSources({
+            catalogId,
+            catalogType,
+            manifestUrl,
+          }),
           id: `stremio:${encodedId}`,
           itemCount: 0,
           name: catalogName,
@@ -980,6 +1156,13 @@ function buildStremioListEntries(manifest, manifestUrl) {
           buildSourceList({
             collectionKind: 'catalog',
             description: normalizeString(manifest?.description),
+            fusionDataSources: buildStremioFusionDataSources({
+              catalogId,
+              catalogType,
+              extraName,
+              extraValue,
+              manifestUrl,
+            }),
             id: `stremio:${encodedId}`,
             itemCount: 0,
             name: `${catalogName} · ${extraValue}`,
@@ -1039,6 +1222,119 @@ async function fetchStremioItems(manifestUrl, listId) {
   return metas
     .map((meta) => normalizeStremioMeta(meta, manifestUrl, reference.catalogType))
     .filter(Boolean)
+}
+
+function normalizeFusionImageAspect(value) {
+  return ['poster', 'square', 'wide'].includes(value) ? value : null
+}
+
+function normalizeFusionDataSource(entry) {
+  if (!entry || typeof entry !== 'object') {
+    return null
+  }
+
+  const kind = normalizeString(entry.kind)
+  const payload = entry.payload
+
+  if (!payload || typeof payload !== 'object') {
+    return null
+  }
+
+  if (kind === 'traktList') {
+    const listName = normalizeString(payload.listName)
+    const listSlug = normalizeString(payload.listSlug)
+    const traktId = Number(payload.traktId)
+    const username = normalizeString(payload.username)
+
+    if (!listName || !listSlug || !Number.isFinite(traktId) || !username) {
+      return null
+    }
+
+    return {
+      kind: 'traktList',
+      payload: {
+        listName,
+        listSlug,
+        traktId,
+        username,
+      },
+    }
+  }
+
+  if (kind === 'addonCatalog') {
+    const addonId = normalizeAbsoluteUrl(payload.addonId)
+    const catalogId = normalizeString(payload.catalogId)
+    const catalogType = normalizeString(payload.catalogType)
+    const extraName = normalizeString(payload.extraName)
+    const extraValue = normalizeString(payload.extraValue)
+
+    if (!addonId || !catalogId || !catalogType) {
+      return null
+    }
+
+    return {
+      kind: 'addonCatalog',
+      payload: {
+        addonId,
+        catalogId,
+        catalogType,
+        ...(extraName && extraValue ? { extraName, extraValue } : {}),
+      },
+    }
+  }
+
+  return null
+}
+
+function normalizeFusionExportItem(entry) {
+  if (!entry || typeof entry !== 'object') {
+    return null
+  }
+
+  const imageAspect = normalizeFusionImageAspect(entry.imageAspect)
+  const imageUrl = normalizeAbsoluteUrl(entry.imageUrl)
+  const title = normalizeString(entry.title) ?? 'Untitled list'
+  const dataSources = Array.isArray(entry.dataSources)
+    ? entry.dataSources.map(normalizeFusionDataSource).filter(Boolean)
+    : []
+
+  if (!imageAspect || !imageUrl || dataSources.length === 0) {
+    return null
+  }
+
+  return {
+    dataSources,
+    imageAspect,
+    imageUrl,
+    title,
+  }
+}
+
+function buildFusionWidgetsExport(title, items) {
+  return {
+    exportType: 'fusionWidgets',
+    exportVersion: 1,
+    widgets: [
+      {
+        dataSource: {
+          kind: 'collection',
+          payload: {
+            items: items.map((item) => ({
+              dataSources: item.dataSources,
+              hideTitle: true,
+              id: randomFusionId(),
+              imageAspect: item.imageAspect,
+              imageURL: item.imageUrl,
+              title: item.title,
+            })),
+          },
+        },
+        id: `collection.${randomFusionId()}`,
+        title,
+        type: 'collection.row',
+      },
+    ],
+  }
 }
 
 function renderTraktCallbackPage(success, message) {
@@ -1424,6 +1720,107 @@ app.post('/api/stremio/items', async (request, response) => {
   } catch (error) {
     response.status(getErrorStatus(error, 502)).json({
       message: getErrorMessage(error, 'Failed to load that Stremio catalogue.'),
+    })
+  }
+})
+
+app.post(
+  '/api/fusion/upload-image',
+  express.raw({
+    limit: '20mb',
+    type: ['image/jpeg', 'image/png', 'image/webp'],
+  }),
+  async (request, response) => {
+    const exportId = normalizeUuidLikeValue(request.query.exportId)
+    const fileName = normalizeQueryValue(request.query.filename)
+    const contentType = normalizeString(request.get('content-type')) ?? 'image/png'
+
+    if (!exportId || !fileName) {
+      response.status(400).json({
+        message: 'An export id and filename are required.',
+      })
+      return
+    }
+
+    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+      response.status(400).json({
+        message: 'A rendered image is required.',
+      })
+      return
+    }
+
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
+      response.status(400).json({
+        message: 'Only PNG, JPEG, and WebP uploads are supported.',
+      })
+      return
+    }
+
+    try {
+      const baseName = sanitizeObjectKeySegment(
+        fileName.replace(/\.[a-z0-9]+$/i, ''),
+        'cover',
+      )
+      const extension = getImageExtension(contentType)
+      const key = `fusion/${exportId}/images/${baseName}.${extension}`
+      const asset = await uploadR2Object({
+        body: request.body,
+        cacheControl: 'public, max-age=31536000, immutable',
+        contentType,
+        key,
+      })
+
+      response.json(asset)
+    } catch (error) {
+      response.status(getErrorStatus(error, 502)).json({
+        message: getErrorMessage(error, 'Failed to upload the rendered cover.'),
+      })
+    }
+  },
+)
+
+app.post('/api/fusion/export', async (request, response) => {
+  const exportId = normalizeUuidLikeValue(request.body?.exportId)
+  const requestedItems = Array.isArray(request.body?.items) ? request.body.items : []
+  const title = normalizeString(request.body?.title) ?? 'Fusion Collection'
+
+  if (!exportId) {
+    response.status(400).json({ message: 'A valid export id is required.' })
+    return
+  }
+
+  if (requestedItems.length === 0) {
+    response.status(400).json({ message: 'At least one Fusion item is required.' })
+    return
+  }
+
+  const items = requestedItems
+    .map((item) => normalizeFusionExportItem(item))
+    .filter(Boolean)
+
+  if (items.length !== requestedItems.length) {
+    response.status(400).json({
+      message: 'One or more Fusion items are missing required source metadata.',
+    })
+    return
+  }
+
+  try {
+    const key = `fusion/${exportId}/config.json`
+    const asset = await uploadR2Object({
+      body: Buffer.from(
+        JSON.stringify(buildFusionWidgetsExport(title, items), null, 2),
+        'utf8',
+      ),
+      cacheControl: 'public, max-age=31536000, immutable',
+      contentType: 'application/json; charset=utf-8',
+      key,
+    })
+
+    response.json(asset)
+  } catch (error) {
+    response.status(getErrorStatus(error, 502)).json({
+      message: getErrorMessage(error, 'Failed to publish the Fusion JSON export.'),
     })
   }
 })
